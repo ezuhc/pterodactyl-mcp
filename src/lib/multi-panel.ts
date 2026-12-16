@@ -234,7 +234,8 @@ export function withPanelRouting(server: any, registry: PanelRegistry): any {
               if (!panelId) {
                 throw new Error(`panel_id is required. Valid panel IDs: ${registry.panelIds.join(", ")}.`);
               }
-              return registry.runInPanel(panelId, () => handler(input, ...rest));
+              const { panel_id: _panelId, ...toolInput } = input ?? {};
+              return registry.runInPanel(panelId, () => handler(toolInput, ...rest));
             };
           }
           return originalTool(...args);
