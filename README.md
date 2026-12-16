@@ -1,94 +1,82 @@
 # pterodactyl-mcp
 
-MCP server for managing [Pterodactyl Panel](https://pterodactyl.io) servers. Supports both HTTP (Streamable HTTP) and stdio transports.
+MCP server for managing one or more [Pterodactyl Panel](https://pterodactyl.io) hosting accounts through **one MCP endpoint**. Supports HTTP (Streamable HTTP) and stdio transports.
 
 ## Features
 
-- **Admin tools** (application API) — manage users, servers, nodes, locations, nests, eggs, databases, and allocations
-- **Client tools** (client API) — control servers, manage files, backups, schedules, subusers, databases, startup variables, and network allocations
-- **WebSocket console** — real-time server console streaming via Pterodactyl's websocket API
+- **One connector / one URL** can operate multiple Pterodactyl panels.
+- **Admin tools** (application API) — manage users, servers, nodes, locations, nests, eggs, databases, and allocations.
+- **Client tools** (client API) — control servers, files, backups, schedules, subusers, databases, startup variables, and network allocations.
+- **WebSocket console** — real-time console streaming with connections isolated per hosting panel.
+- **Panel discovery** — `pterodactyl_list_panels` lists safe panel metadata without exposing credentials.
+- **Backward compatibility** — the original single-panel environment variables still work unchanged.
+
+## Multi-panel configuration
+
+Set one environment variable named `PTERODACTYL_PANELS` to a JSON array. Each entry has:
+
+| Field | Required | Description |
+|---|---|---|
+| `id` | Yes | Unique routing ID (1–32 letters/numbers/underscore/hyphen; begins with a letter or number) |
+| `name` | No | Friendly display name; defaults to `id` |
+| `url` | Yes | Panel base URL (HTTP or HTTPS) |
+| `appKey` | At least one key | Application API key (`ptla_*`) for admin tools |
+| `clientKey` | At least one key | Client API key (`ptlc_*`) for client and WebSocket tools |
+
+Example:
+
+```json
+[
+  {
+    "id": "nextyhost",
+    "name": "NextyHost",
+    "url": "https://panel.example.com",
+    "appKey": "ptla_...",
+    "clientKey": "ptlc_..."
+  },
+  {
+    "id": "other-host",
+    "name": "Other Hosting",
+    "url": "https://another-panel.example.com",
+    "clientKey": "ptlc_..."
+  }
+]
+```
+
+When more than one panel is configured, tools accept a required `panel_id` argument. First call `pterodactyl_list_panels`, then use the matching ID on every hosting operation. For example, `list_servers(panel_id="nextyhost")`. The same server identifier may exist on different panels; routing always uses the explicit panel ID. A panel without an Application API key cannot run admin tools, and a panel without a Client API key cannot run client or WebSocket tools.
+
+For one configured panel, `panel_id` is optional and defaults to that panel.
+
+### Legacy single-panel configuration
+
+Existing deployments do not need to change. If `PTERODACTYL_PANELS` is not set, the server continues to read:
+
+- `PTERODACTYL_URL`
+- `PTERODACTYL_APP_KEY` (optional)
+- `PTERODACTYL_CLIENT_KEY` (optional)
+
+Do not combine the JSON configuration with legacy variables; startup rejects mixed configuration to avoid silently selecting the wrong credentials.
 
 ## Setup
 
-### 1. Install dependencies
-
 ```bash
 npm install
-```
-
-### 2. Configure environment
-
-Copy the example env file and fill in your panel credentials:
-
-```bash
-cp .env.example .env
-```
-
-| Variable | Description |
-|---|---|
-| `PTERODACTYL_URL` | Your panel URL (e.g. `https://panel.example.com`) |
-| `PTERODACTYL_APP_KEY` | Application API key (`ptla_*`) for admin operations (optional) |
-| `PTERODACTYL_CLIENT_KEY` | Client API key (`ptlc_*`) for client operations (optional) |
-| `PORT` | HTTP server port (default: `3000`) |
-
-At least one API key is required. You can use both to enable all tools.
-
-### 3. Run
-
-**Development:**
-
-```bash
-npm run dev
-```
-
-**Production:**
-
-```bash
 npm run build
 npm start
 ```
 
-## Transport modes
-
-### HTTP (default)
-
-Starts an Express server on the configured port:
-
-```bash
-npm start
-# or
-npx @duruma/pterodactyl-mcp
-```
-
-The MCP endpoint is available at `http://localhost:3000/mcp`. A health check is at `/health`.
-
-### Stdio
-
-For use with MCP clients that communicate over stdin/stdout:
-
-```bash
-npx @duruma/pterodactyl-mcp --stdio
-```
+The HTTP MCP endpoint remains `/mcp`; health check is `/health`. The public MCP URL/deployment does not need to change. Update only the environment variables in the existing deployment and restart it.
 
 ## MCP client configuration
 
-Add to your MCP client config (e.g. `.mcp.json`, Claude Desktop, etc.):
+Connect your AI tool to the same deployed MCP URL as before. No second connector or MCP server is required.
 
-```json
-{
-  "mcpServers": {
-    "pterodactyl": {
-      "command": "npx",
-      "args": ["@duruma/pterodactyl-mcp", "--stdio"],
-      "env": {
-        "PTERODACTYL_URL": "https://panel.example.com",
-        "PTERODACTYL_APP_KEY": "ptla_your_application_key_here",
-        "PTERODACTYL_CLIENT_KEY": "ptlc_your_client_key_here"
-      }
-    }
-  }
-}
-```
+## Security notes
+
+- API keys are read only from environment configuration and are never returned by the panel discovery tool.
+- Do not commit real credentials or paste them into public issues/logs.
+- Use HTTPS for remote panel URLs.
+- Give each API key only the permissions it needs.
 
 ## License
 
