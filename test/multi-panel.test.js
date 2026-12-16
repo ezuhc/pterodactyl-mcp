@@ -70,7 +70,8 @@ test("multi-panel routing is isolated and legacy single-panel mode remains compa
     assert.equal(authorization, "Bearer ptlc_beta");
 
     assert.throws(() => listServers.handler({}), /panel_id is required/);
-    assert.throws(() => listServers.handler({ panel_id: "not-configured" }), /Unknown panel_id/);
+    const unknownPanelResult = await listServers.handler({ panel_id: "not-configured" });
+    assert.match(JSON.stringify(unknownPanelResult), /Unknown panel_id/);
 
     const adminClient = createRoutedClient(registry, "admin");
     assert.throws(
@@ -78,7 +79,6 @@ test("multi-panel routing is isolated and legacy single-panel mode remains compa
       /no admin API key configured/,
     );
 
-    // Legacy variables continue to produce a single default panel.
     delete process.env.PTERODACTYL_PANELS;
     process.env.PTERODACTYL_URL = "https://legacy.example.test";
     process.env.PTERODACTYL_CLIENT_KEY = "ptlc_legacy";
