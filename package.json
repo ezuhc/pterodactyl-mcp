@@ -1,6 +1,6 @@
 {
   "name": "@duruma/pterodactyl-mcp",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Pterodactyl MCP server over HTTP",
   "license": "MIT",
   "type": "module",

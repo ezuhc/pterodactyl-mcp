@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { PanelRegistry, createRoutedClient } from "../dist/lib/multi-panel.js";
+import {
+  PanelRegistry,
+  createRoutedClient,
+  createRoutedWebSocketManager,
+} from "../dist/lib/multi-panel.js";
 import { registerTools } from "../dist/tools/index.js";
 
 test("multi-panel routing is isolated and legacy single-panel mode remains compatible", async () => {
@@ -78,6 +82,18 @@ test("multi-panel routing is isolated and legacy single-panel mode remains compa
       () => registry.runInPanel("alpha", () => adminClient.application.listUsers()),
       /no admin API key configured/,
     );
+    await registry.runInPanel("beta", () => adminClient.application.listUsers());
+    assert.ok(requestUrl.startsWith("https://beta.example.test/"));
+    assert.equal(authorization, "Bearer ptla_beta");
+
+    // Each hosting panel has a separate WebSocket manager and routing context.
+    const wsRouter = createRoutedWebSocketManager(registry);
+    const wsCalls = [];
+    registry.get("alpha").wsManager.connect = async () => { wsCalls.push("alpha"); };
+    registry.get("beta").wsManager.connect = async () => { wsCalls.push("beta"); };
+    await registry.runInPanel("alpha", () => wsRouter.connect("same-server-id"));
+    await registry.runInPanel("beta", () => wsRouter.connect("same-server-id"));
+    assert.deepEqual(wsCalls, ["alpha", "beta"]);
 
     delete process.env.PTERODACTYL_PANELS;
     process.env.PTERODACTYL_URL = "https://legacy.example.test";
