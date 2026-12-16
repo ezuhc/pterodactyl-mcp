@@ -225,7 +225,7 @@ export function withPanelRouting(server: any, registry: PanelRegistry): any {
           const schema = args[2] ?? {};
           const handler = args[3];
           const panelField = registry.panelCount > 1
-            ? z.string().min(1).describe(`Hosting panel ID. Valid IDs: ${registry.panelIds.join(", ")}.`)
+            ? z.string().min(1).describe(`Hosting panel ID copied exactly from pterodactyl_list_panels or pterodactyl_search_servers. Valid IDs: ${registry.panelIds.join(", ")}. Pair this with the server_id returned for the same panel.`)
             : z.string().optional().describe("Hosting panel ID (optional when only one panel is configured).");
           args[2] = { ...schema, panel_id: panelField };
           if (typeof handler === "function") {

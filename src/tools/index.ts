@@ -9,8 +9,10 @@ import {
 import { registerAdminTools } from "./admin.js";
 import { registerClientTools } from "./client.js";
 import { registerWebSocketTools } from "./websocket.js";
+import { registerDiscoveryTools } from "./discovery.js";
 
 export function registerTools(server: McpServer, registry: PanelRegistry) {
+  registerDiscoveryTools(server, registry);
   // This discovery tool intentionally has no panel_id: it tells the AI which
   // IDs are available before it makes a panel-specific request.
   server.tool(

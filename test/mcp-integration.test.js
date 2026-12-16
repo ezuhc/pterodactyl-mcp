@@ -40,11 +40,11 @@ test("real MCP SDK integration: discovery, schemas, concurrent panel routing, ad
     const discoveredTools = (await client.listTools()).tools;
     const byName = new Map(discoveredTools.map((tool) => [tool.name, tool]));
     assert.ok(discoveredTools.length >= 90, `expected all original tool registrations, found ${discoveredTools.length}`);
-    for (const expectedName of ["pterodactyl_list_panels", "list_servers", "admin_list_users", "websocket_connect", "websocket_disconnect_all"]) {
+    for (const expectedName of ["pterodactyl_list_panels", "pterodactyl_search_servers", "list_servers", "admin_list_users", "websocket_connect", "websocket_disconnect_all"]) {
       assert.ok(byName.has(expectedName), `missing MCP tool ${expectedName}`);
     }
     for (const tool of discoveredTools) {
-      if (tool.name === "pterodactyl_list_panels") {
+      if (["pterodactyl_list_panels", "pterodactyl_search_servers"].includes(tool.name)) {
         assert.equal(tool.inputSchema.properties?.panel_id, undefined);
       } else {
         assert.ok(tool.inputSchema.properties?.panel_id, `panel_id missing in schema for ${tool.name}`);
@@ -66,7 +66,30 @@ test("real MCP SDK integration: discovery, schemas, concurrent panel routing, ad
       // Vary latency to force overlapping calls and exercise request-scoped context.
       const delay = url.hostname === "alpha.example.test" ? 9 : url.hostname === "beta.example.test" ? 3 : 6;
       await new Promise((resolve) => setTimeout(resolve, delay));
-      return new Response(JSON.stringify({ object: "list", data: [], meta: { pagination: { total: 0 } } }), {
+      const discoveryRows = url.searchParams.get("per_page") === "100" ? [{
+        object: "server",
+        attributes: {
+          server_owner: true,
+          identifier: "shared01",
+          internal_id: 7,
+          uuid: `uuid-${url.hostname}`,
+          name: `Cross Host ${url.hostname}`,
+          node: "node-a",
+          is_node_under_maintenance: false,
+          sftp_details: { ip: "127.0.0.1", port: 2022 },
+          description: "cross-host search target",
+          limits: {},
+          invocation: "java -jar server.jar",
+          docker_image: "java:latest",
+          egg_features: [],
+          feature_limits: {},
+          status: null,
+          is_suspended: false,
+          is_installing: false,
+          is_transferring: false,
+        },
+      }] : [];
+      return new Response(JSON.stringify({ object: "list", data: discoveryRows, meta: { pagination: { current_page: 1, total_pages: 1 } } }), {
         status: 200,
         headers: { "content-type": "application/json" },
       });
@@ -77,6 +100,24 @@ test("real MCP SDK integration: discovery, schemas, concurrent panel routing, ad
       ["beta.example.test", "Bearer ptlc_beta_secret"],
       ["gamma.example.test", "Bearer ptlc_gamma_secret"],
     ]);
+    const crossPanelSearch = await client.callTool({
+      name: "pterodactyl_search_servers",
+      arguments: { query: "cross-host" },
+    });
+    assert.notEqual(crossPanelSearch.isError, true);
+    const crossPanelText = crossPanelSearch.content?.find((item) => item.type === "text")?.text ?? "";
+    const crossPanelData = JSON.parse(crossPanelText);
+    assert.deepEqual(crossPanelData.results.map(({ panel_id, server_id }) => [panel_id, server_id]), [
+      ["alpha", "shared01"], ["beta", "shared01"], ["gamma", "shared01"],
+    ]);
+    assert.equal(crossPanelText.includes("ptlc_"), false);
+    assert.equal(calls.length, 3, "global discovery should call each client-enabled panel once");
+    for (const call of calls) {
+      assert.equal(call.authorization, expected.get(call.host), `discovery used the wrong credential for ${call.host}`);
+      assert.equal(new URLSearchParams(call.query).get("panel_id"), null);
+    }
+    calls.length = 0;
+
     const batch = Array.from({ length: 120 }, (_, index) => {
       const panelId = ["alpha", "beta", "gamma"][index % 3];
       return client.callTool({
