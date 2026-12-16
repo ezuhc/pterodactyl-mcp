@@ -9,6 +9,7 @@
     "build": "tsc",
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
+    "test": "npm run build && node --test test/*.test.js",
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
@@ -25,10 +26,6 @@
     "tsx": "^4.19.0",
     "typescript": "^5.7.0"
   },
-  "files": [
-    "dist"
-  ],
-  "engines": {
-    "node": ">=18"
-  }
+  "files": ["dist"],
+  "engines": { "node": ">=18" }
 }
