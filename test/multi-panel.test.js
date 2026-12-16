@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { PanelRegistry } from "../dist/lib/multi-panel.js";
+import { PanelRegistry, createRoutedClient } from "../dist/lib/multi-panel.js";
 import { registerTools } from "../dist/tools/index.js";
 
 test("multi-panel routing is isolated and legacy single-panel mode remains compatible", async () => {
@@ -69,23 +69,14 @@ test("multi-panel routing is isolated and legacy single-panel mode remains compa
     assert.ok(requestUrl.startsWith("https://beta.example.test/"), requestUrl);
     assert.equal(authorization, "Bearer ptlc_beta");
 
-    await assert.rejects(
-      () => listServers.handler({}),
-      /panel_id is required/,
-    );
-    await assert.rejects(
-      () => listServers.handler({ panel_id: "not-configured" }),
-      /Unknown panel_id/,
-    );
+    assert.throws(() => listServers.handler({}), /panel_id is required/);
+    assert.throws(() => listServers.handler({ panel_id: "not-configured" }), /Unknown panel_id/);
 
-    // A client-only panel must not accidentally inherit another panel's admin key.
-    const listUsers = tools.get("list_users");
-    if (listUsers) {
-      await assert.rejects(
-        () => listUsers.handler({ panel_id: "alpha" }),
-        /no admin API key configured/,
-      );
-    }
+    const adminClient = createRoutedClient(registry, "admin");
+    assert.throws(
+      () => registry.runInPanel("alpha", () => adminClient.application.listUsers()),
+      /no admin API key configured/,
+    );
 
     // Legacy variables continue to produce a single default panel.
     delete process.env.PTERODACTYL_PANELS;
