@@ -40,11 +40,11 @@ test("real MCP SDK integration: discovery, schemas, concurrent panel routing, ad
     const discoveredTools = (await client.listTools()).tools;
     const byName = new Map(discoveredTools.map((tool) => [tool.name, tool]));
     assert.ok(discoveredTools.length >= 90, `expected all original tool registrations, found ${discoveredTools.length}`);
-    for (const expectedName of ["pterodactyl_list_panels", "list_servers", "admin_list_users", "websocket_connect", "websocket_disconnect_all"]) {
+    for (const expectedName of ["pterodactyl_list_panels", "pterodactyl_search_servers", "list_servers", "admin_list_users", "websocket_connect", "websocket_disconnect_all"]) {
       assert.ok(byName.has(expectedName), `missing MCP tool ${expectedName}`);
     }
     for (const tool of discoveredTools) {
-      if (tool.name === "pterodactyl_list_panels") {
+      if (["pterodactyl_list_panels", "pterodactyl_search_servers"].includes(tool.name)) {
         assert.equal(tool.inputSchema.properties?.panel_id, undefined);
       } else {
         assert.ok(tool.inputSchema.properties?.panel_id, `panel_id missing in schema for ${tool.name}`);

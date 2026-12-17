@@ -44,9 +44,10 @@ test("multi-panel routing is isolated and legacy single-panel mode remains compa
     registerTools(server, registry);
 
     assert.ok(tools.has("pterodactyl_list_panels"));
+    assert.ok(tools.has("pterodactyl_search_servers"));
     assert.ok(tools.size > 50, "existing admin/client/WebSocket tools should remain registered");
     for (const [name, tool] of tools) {
-      if (name !== "pterodactyl_list_panels") {
+      if (!["pterodactyl_list_panels", "pterodactyl_search_servers"].includes(name)) {
         assert.ok(tool.schema.panel_id, `panel_id missing from ${name}`);
         assert.equal(tool.schema.panel_id.isOptional(), false, `panel_id should be required for ${name}`);
       }

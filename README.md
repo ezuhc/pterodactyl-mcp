@@ -8,7 +8,7 @@ MCP server for managing one or more [Pterodactyl Panel](https://pterodactyl.io) 
 - **Admin tools** (application API) — manage users, servers, nodes, locations, nests, eggs, databases, and allocations.
 - **Client tools** (client API) — control servers, files, backups, schedules, subusers, databases, startup variables, and network allocations.
 - **WebSocket console** — real-time console streaming with connections isolated per hosting panel.
-- **Panel discovery** — `pterodactyl_list_panels` lists safe panel metadata without exposing credentials.
+- **Cross-host server discovery** — `pterodactyl_list_panels` lists safe panel metadata and `pterodactyl_search_servers` searches visible servers across all Client-API-enabled panels without exposing credentials.
 - **Backward compatibility** — the original single-panel environment variables still work unchanged.
 
 ## Multi-panel configuration
@@ -28,8 +28,8 @@ Example:
 ```json
 [
   {
-    "id": "nextyhost",
-    "name": "NextyHost",
+    "id": "primary",
+    "name": "Primary Hosting",
     "url": "https://panel.example.com",
     "appKey": "ptla_...",
     "clientKey": "ptlc_..."
@@ -43,7 +43,13 @@ Example:
 ]
 ```
 
-When more than one panel is configured, tools accept a required `panel_id` argument. First call `pterodactyl_list_panels`, then use the matching ID on every hosting operation. For example, `list_servers(panel_id="nextyhost")`. The same server identifier may exist on different panels; routing always uses the explicit panel ID. A panel without an Application API key cannot run admin tools, and a panel without a Client API key cannot run client or WebSocket tools.
+### Recommended AI workflow
+
+1. Call `pterodactyl_list_panels` to see configured providers and enabled API capabilities.
+2. Call `pterodactyl_search_servers` to search by server name or list servers visible through Client API access. It scans each eligible panel independently and reports skipped panels, panel failures, and pagination truncation.
+3. Copy the exact `panel_id` and `server_id` from the **same result** into every later server-specific call. Server identifiers are not globally unique. If several results match, ask which server the user intends.
+
+The global search tool is read-only. It scans up to 10 pages per panel by default (100 servers per page); set `max_pages` up to 20 for larger accounts. A panel without a Client API key is reported as skipped; a panel with only an Application API key cannot be included in this search. Server-specific tools still accept an explicit `panel_id`. A panel without an Application API key cannot run admin tools, and a panel without a Client API key cannot run client or WebSocket tools.
 
 For one configured panel, `panel_id` is optional and defaults to that panel.
 
