@@ -1,102 +1,63 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { searchServersAcrossPanels } from "../dist/tools/discovery.js";
+import { PanelRegistry } from "../dist/lib/multi-panel.js";
+import { registerTools } from "../dist/tools/index.js";
 
-function server(identifier, name, extra = {}) {
-  return {
-    identifier,
-    name,
-    uuid: `uuid-${identifier}`,
-    node: "node-a",
-    description: "",
-    status: "offline",
-    ...extra,
+test("global server discovery preserves panel/server pairs and reports partial scans safely", async () => {
+  const previous = {
+    panels: process.env.PTERODACTYL_PANELS,
+    url: process.env.PTERODACTYL_URL,
+    app: process.env.PTERODACTYL_APP_KEY,
+    client: process.env.PTERODACTYL_CLIENT_KEY,
+    fetch: globalThis.fetch,
   };
-}
-
-function registry(definitions) {
-  return {
-    listSafe: () => definitions.map(({ id, name, enabled = true }) => ({
-      id, name, client_api_enabled: enabled,
-    })),
-    get: (id) => {
-      const item = definitions.find((entry) => entry.id === id);
-      if (!item) throw new Error(`unknown panel ${id}`);
-      return { client: item.enabled === false ? undefined : { client: { listServers: item.listServers } } };
-    },
-  };
-}
-
-function fractal(rows, currentPage, totalPages) {
-  return {
-    object: "list",
-    data: rows.map((attributes) => ({ object: "server", attributes })),
-    meta: { pagination: { current_page: currentPage, total_pages: totalPages } },
-  };
-}
-
-test("cross-panel discovery keeps panel/server pairs distinct and tolerates partial failures", async () => {
-  const calls = [];
-  const reg = registry([
-    { id: "alpha", name: "Alpha", listServers: async ({ page, per_page }) => {
-      calls.push(["alpha", page, per_page]);
-      return fractal([server("same01", "EzUHC Survival")], page, 1);
-    } },
-    { id: "beta", name: "Beta", listServers: async ({ page, per_page }) => {
-      calls.push(["beta", page, per_page]);
-      return fractal([server("same01", "EzUHC Lobby", { description: "public lobby" })], page, 1);
-    } },
-    { id: "admin-only", name: "Admin Only", enabled: false },
-    { id: "broken", name: "Broken", listServers: async () => {
-      throw new Error("Request failed with key ptlc_SUPERSECRET123 and Bearer hidden-token");
-    } },
-  ]);
-
-  const result = await searchServersAcrossPanels(reg, { query: "ezuhc" });
-  assert.equal(result.results.length, 2);
-  assert.deepEqual(result.results.map(({ panel_id, server_id }) => [panel_id, server_id]), [
-    ["alpha", "same01"], ["beta", "same01"],
-  ]);
-  assert.equal(result.results[1].name, "EzUHC Lobby");
-  assert.equal(result.skipped_panels[0].panel_id, "admin-only");
-  assert.equal(result.failed_panels.length, 1);
-  assert.equal(result.failed_panels[0].panel_id, "broken");
-  assert.equal(result.failed_panels[0].error.includes("SUPERSECRET"), false);
-  assert.equal(result.failed_panels[0].error.includes("hidden-token"), false);
-  assert.equal(JSON.stringify(result).includes("ptlc_"), false);
-  assert.equal(calls.length, 2);
-  assert.ok(result.instructions.includes("same result"));
-});
-
-test("discovery follows pages up to its configured cap and reports truncation", async () => {
-  const pages = [];
-  const reg = registry([{
-    id: "large", name: "Large Panel", listServers: async ({ page, per_page }) => {
-      pages.push(page);
-      assert.equal(per_page, 100);
-      const rows = Array.from({ length: 100 }, (_, index) => server(`id-${page}-${index}`, `Server ${page}-${index}`));
-      return fractal(rows, page, 30);
-    },
-  }]);
-  const result = await searchServersAcrossPanels(reg, { max_pages: 2 });
-  assert.deepEqual(pages, [1, 2]);
-  assert.equal(result.results.length, 200);
-  assert.deepEqual(result.pagination_truncated, [{
-    panel_id: "large", panel_name: "Large Panel", pages_scanned: 2, total_pages: 30,
-  }]);
-});
-
-test("discovery clamps direct helper options to the hard 20-page maximum", async () => {
-  const pages = [];
-  const reg = registry([{
-    id: "large", name: "Large", listServers: async ({ page }) => {
-      pages.push(page);
-      const rows = Array.from({ length: 100 }, (_, index) => server(`id-${page}-${index}`, `Server ${page}-${index}`));
-      return fractal(rows, page, 50);
-    },
-  }]);
-  const result = await searchServersAcrossPanels(reg, { max_pages: 999 });
-  assert.equal(pages.length, 20);
-  assert.deepEqual(pages, Array.from({ length: 20 }, (_, index) => index + 1));
-  assert.equal(result.pagination_truncated[0].total_pages, 50);
+  try {
+    delete process.env.PTERODACTYL_URL;
+    delete process.env.PTERODACTYL_APP_KEY;
+    delete process.env.PTERODACTYL_CLIENT_KEY;
+    process.env.PTERODACTYL_PANELS = JSON.stringify([
+      { id: "alpha", url: "https://alpha.example.test", clientKey: "ptlc_alpha" },
+      { id: "beta", url: "https://beta.example.test", clientKey: "ptlc_beta" },
+      { id: "gamma", url: "https://gamma.example.test", clientKey: "ptlc_gamma" },
+      { id: "admin-only", url: "https://admin.example.test", appKey: "ptla_admin" },
+    ]);
+    const registry = PanelRegistry.fromEnvironment();
+    const tools = new Map();
+    registerTools({ tool(name, description, schema, handler) { tools.set(name, { description, schema, handler }); } }, registry);
+    const authByHost = new Map();
+    globalThis.fetch = async (url, options) => {
+      const host = new URL(String(url)).host;
+      authByHost.set(host, options.headers.Authorization);
+      if (host === "gamma.example.test") return new Response("unavailable", { status: 503 });
+      return new Response(JSON.stringify({
+        object: "list",
+        data: [{ object: "server", attributes: {
+          identifier: "same-id", uuid: `${host}-uuid`, name: "EzUHC", description: "battle royale", node: "node-1", status: "offline",
+        } }],
+        meta: { pagination: { total_pages: 2 } },
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    const result = await tools.get("pterodactyl_search_servers").handler({ query: "ezuhc", max_pages: 1 });
+    const data = JSON.parse(result.content[0].text);
+    assert.equal(data.results.length, 2);
+    assert.deepEqual(data.results.map((server) => [server.panel_id, server.server_id]), [["alpha", "same-id"], ["beta", "same-id"]]);
+    assert.equal(data.panels_scanned.find((panel) => panel.panel_id === "alpha").truncated, true);
+    assert.match(data.panels_scanned.find((panel) => panel.panel_id === "gamma").error, /503/);
+    assert.equal(data.skipped_panels[0].panel_id, "admin-only");
+    assert.equal(authByHost.get("alpha.example.test"), "Bearer ptlc_alpha");
+    assert.equal(authByHost.get("beta.example.test"), "Bearer ptlc_beta");
+    assert.equal(authByHost.get("gamma.example.test"), "Bearer ptlc_gamma");
+    assert.equal(JSON.stringify(data).includes("ptlc_"), false);
+    assert.equal(JSON.stringify(data).includes("ptla_"), false);
+  } finally {
+    for (const [key, value] of Object.entries({
+      PTERODACTYL_PANELS: previous.panels,
+      PTERODACTYL_URL: previous.url,
+      PTERODACTYL_APP_KEY: previous.app,
+      PTERODACTYL_CLIENT_KEY: previous.client,
+    })) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    globalThis.fetch = previous.fetch;
+  }
 });

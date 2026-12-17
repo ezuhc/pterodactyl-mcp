@@ -87,6 +87,8 @@ test("actual Streamable HTTP endpoint exposes multi-panel and legacy modes on /m
     const tools = listed.result.tools;
     const byName = new Map(tools.map((tool) => [tool.name, tool]));
     assert.ok(byName.has("pterodactyl_list_panels"));
+    assert.ok(byName.has("pterodactyl_search_servers"));
+    assert.equal(byName.get("pterodactyl_search_servers").inputSchema.properties.panel_id, undefined);
     assert.ok(byName.has("list_servers"));
     assert.ok(byName.has("admin_list_users"));
     assert.ok(byName.has("websocket_connect"));
