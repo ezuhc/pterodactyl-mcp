@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Pool } from "pg";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { currentAgent, type AgentIdentity } from "./lib/agent-context.js";
+import { hasAccess, parseAccessScope, type AccessScope } from "./lib/access-scope.js";
 import { z } from "zod";
 
 const ADMIN_TOKEN = process.env.COMMAND_CENTER_ADMIN_TOKEN ?? "";
@@ -38,7 +39,8 @@ const safeProvider = (v: unknown): Provider => { if (typeof v !== "string") thro
 
 async function initDb() {
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS cc_agents (id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now());
+    CREATE TABLE IF NOT EXISTS cc_agents (id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, access_scope TEXT NOT NULL DEFAULT 'both', created_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now());
+    ALTER TABLE cc_agents ADD COLUMN IF NOT EXISTS access_scope TEXT NOT NULL DEFAULT 'both';
     CREATE TABLE IF NOT EXISTS cc_projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
     CREATE TABLE IF NOT EXISTS cc_project_members (project_id TEXT NOT NULL REFERENCES cc_projects(id) ON DELETE CASCADE, agent_id TEXT NOT NULL REFERENCES cc_agents(id) ON DELETE CASCADE, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(project_id, agent_id));
     CREATE TABLE IF NOT EXISTS cc_messages (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES cc_projects(id) ON DELETE CASCADE, sender_id TEXT NOT NULL, sender_name TEXT NOT NULL, body TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'chat', provider TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
@@ -63,13 +65,13 @@ async function initDb() {
   }
 }
 
-export async function authenticateCommandCenterToken(token: string): Promise<{id:string,name:string,role:"owner"|"peer"}|undefined> {
+export async function authenticateCommandCenterToken(token: string): Promise<{id:string,name:string,role:"owner"|"peer",accessScope:AccessScope}|undefined> {
   if (!DATABASE_URL) return undefined;
-  if (ADMIN_TOKEN && equalSecret(token, ADMIN_TOKEN)) return { id: "owner", name: "Workspace Owner", role: "owner" };
-  const found = await pool.query("SELECT id,name FROM cc_agents WHERE token_hash=$1", [digest(token)]);
+  if (ADMIN_TOKEN && equalSecret(token, ADMIN_TOKEN)) return { id: "owner", name: "Workspace Owner", role: "owner", accessScope: "both" };
+  const found = await pool.query("SELECT id,name,access_scope FROM cc_agents WHERE token_hash=$1", [digest(token)]);
   if (!found.rowCount) return undefined;
   await pool.query("UPDATE cc_agents SET last_seen_at=now() WHERE id=$1", [found.rows[0].id]);
-  return { id: found.rows[0].id, name: found.rows[0].name, role: "peer" };
+  return { id: found.rows[0].id, name: found.rows[0].name, role: "peer", accessScope: parseAccessScope(found.rows[0].access_scope) };
 }
 async function authenticate(req: Request, res: Response, adminOnly = false): Promise<{id:string,name:string,role:"admin"|"peer"}|undefined> {
   if (!DATABASE_URL) { res.status(503).json({ error: "The Command Centre database is not configured." }); return; }
@@ -78,6 +80,7 @@ async function authenticate(req: Request, res: Response, adminOnly = false): Pro
   if (!match) { res.status(401).json({ error: "Bearer token required." }); return; }
   const identity = await authenticateCommandCenterToken(match[1].trim());
   if (!identity) { res.status(401).json({ error: "Invalid or revoked token." }); return; }
+  if (identity.role === "peer" && identity.accessScope === "pterodactyl") { res.status(403).json({ error: "This token is not granted Command Centre access." }); return; }
   if (adminOnly && identity.role !== "owner") { res.status(403).json({ error: "This operation requires the workspace operator token." }); return; }
   return { ...identity, role: identity.role === "owner" ? "admin" : "peer" };
 }
@@ -112,7 +115,7 @@ async function getSnapshot(projectId: string, identity: Identity) {
     pool.query("SELECT id,title,description,status,assignee,result,created_by AS \"createdBy\",created_at AS \"createdAt\",updated_at AS \"updatedAt\" FROM cc_tasks WHERE project_id=$1 ORDER BY created_at DESC LIMIT 150",[projectId]),
     pool.query("SELECT id,title,body,provider,created_by AS \"createdBy\",created_at AS \"createdAt\" FROM cc_reports WHERE project_id=$1 ORDER BY created_at DESC LIMIT 50",[projectId]),
     pool.query("SELECT seq,type,actor_name AS \"actorName\",summary,created_at AS \"createdAt\" FROM cc_activity WHERE project_id=$1 ORDER BY seq DESC LIMIT 150",[projectId]),
-    pool.query("SELECT a.id,a.name,a.created_at AS \"createdAt\",a.last_seen_at AS \"lastSeenAt\" FROM cc_agents a JOIN cc_project_members m ON m.agent_id=a.id WHERE m.project_id=$1 ORDER BY a.created_at",[projectId]),
+    pool.query("SELECT a.id,a.name,a.access_scope AS \"accessScope\",a.created_at AS \"createdAt\",a.last_seen_at AS \"lastSeenAt\" FROM cc_agents a ORDER BY a.created_at"),
     projectFileList(projectId)
   ]);
   return { messages:messages.rows.reverse(), tasks:tasks.rows.reverse(), reports:reports.rows, activity:activity.rows.reverse(), agents:agents.rows, files };
@@ -194,19 +197,20 @@ export async function recordToolActivity(agent: AgentIdentity, input: { type: st
   if (!active.rowCount) return;
   await addActivity(active.rows[0].project_id, fromAgent(agent), input.type, `${input.tool} · ${input.status} · ${input.summary}`);
 }
-async function createPeer(nameValue: string) {
+async function createPeer(nameValue: string, scopeValue: unknown = "both") {
   const name = nameValue.trim();
+  const accessScope = parseAccessScope(scopeValue);
   if (!name || name.length > 80) throw new Error("AI name must contain 1-80 characters.");
   const agentId=id("agent"), token=`cc_${randomBytes(32).toString("base64url")}`;
   const client=await pool.connect();
   try {
     await client.query("BEGIN");
-    await client.query("INSERT INTO cc_agents(id,name,token_hash) VALUES($1,$2,$3)",[agentId,name,digest(token)]);
-    await client.query("INSERT INTO cc_project_members(project_id,agent_id) SELECT id,$1 FROM cc_projects ON CONFLICT DO NOTHING",[agentId]);
+    await client.query("INSERT INTO cc_agents(id,name,token_hash,access_scope) VALUES($1,$2,$3,$4)",[agentId,name,digest(token),accessScope]);
+    if (hasAccess(accessScope, "command_center")) await client.query("INSERT INTO cc_project_members(project_id,agent_id) SELECT id,$1 FROM cc_projects ON CONFLICT DO NOTHING",[agentId]);
     await client.query("COMMIT");
   } catch (error) { await client.query("ROLLBACK"); throw error; }
   finally { client.release(); }
-  return { agent:{id:agentId,name,role:"peer"},token };
+  return { agent:{id:agentId,name,role:"peer",accessScope},token };
 }
 async function projectFileList(projectId: string) {
   const q = await pool.query("SELECT id,filename,content_type AS \"contentType\",size_bytes AS \"sizeBytes\",sha256,uploaded_by AS \"uploadedBy\",created_at AS \"createdAt\" FROM cc_files WHERE project_id=$1 ORDER BY created_at DESC LIMIT 200",[projectId]);
@@ -220,15 +224,15 @@ app.use((_req,res,next)=>{res.setHeader("X-Content-Type-Options","nosniff");res.
 app.get("/dashboard",(_req,res)=>{res.setHeader("Content-Security-Policy","default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");res.sendFile(join(process.cwd(),"public","command-center.html"));});
 
 app.get("/api/projects",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{res.json(await listProjects(identity));}catch(e){res.status(500).json({error:(e as Error).message});}});
-app.post("/api/projects",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{const name=String(req.body?.name??"").trim(),description=String(req.body?.description??"").trim();if(!name||name.length>100||description.length>1000)throw new Error("Project name is required (max 100 chars); description max 1,000 chars.");const projectId=id("project");const client=await pool.connect();try{await client.query("BEGIN");await client.query("INSERT INTO cc_projects(id,name,description) VALUES($1,$2,$3)",[projectId,name,description]);await client.query("INSERT INTO cc_project_members(project_id,agent_id) SELECT $1,id FROM cc_agents ON CONFLICT DO NOTHING",[projectId]);await client.query("COMMIT");}catch(e){await client.query("ROLLBACK");throw e;}finally{client.release();}res.json({id:projectId,name,description});}catch(e){res.status(400).json({error:(e as Error).message});}});
+app.post("/api/projects",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{const name=String(req.body?.name??"").trim(),description=String(req.body?.description??"").trim();if(!name||name.length>100||description.length>1000)throw new Error("Project name is required (max 100 chars); description max 1,000 chars.");const projectId=id("project");const client=await pool.connect();try{await client.query("BEGIN");await client.query("INSERT INTO cc_projects(id,name,description) VALUES($1,$2,$3)",[projectId,name,description]);await client.query("INSERT INTO cc_project_members(project_id,agent_id) SELECT $1,id FROM cc_agents WHERE access_scope IN ('command_center','both') ON CONFLICT DO NOTHING",[projectId]);await client.query("COMMIT");}catch(e){await client.query("ROLLBACK");throw e;}finally{client.release();}res.json({id:projectId,name,description});}catch(e){res.status(400).json({error:(e as Error).message});}});
 app.get("/api/projects/:id/snapshot",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{res.json(await getSnapshot(req.params.id,identity));}catch(e){res.status(404).json({error:(e as Error).message});}});
 app.get("/api/providers",async(req,res)=>{const identity=await authenticate(req,res,true);if(!identity)return;try{const rows=await configuredProviders();const builtins=providers.map(provider=>({provider,name:provider.toUpperCase(),configured:rows.some(r=>r.provider===provider),model:rows.find(r=>r.provider===provider)?.model??defaults[provider]}));const routers=rows.filter(r=>r.provider.startsWith("router_")).map(r=>({provider:r.provider,name:r.name??"Custom router",baseUrl:r.baseUrl,configured:true,model:r.model}));res.json([...builtins,...routers]);}catch(e){res.status(500).json({error:(e as Error).message});}});
 app.post("/api/providers/routers",async(req,res)=>{const identity=await authenticate(req,res,true);if(!identity)return;try{const name=String(req.body?.name??"").trim(),baseUrl=String(req.body?.baseUrl??"").trim(),apiKey=String(req.body?.apiKey??"").trim(),model=String(req.body?.model??"").trim();if(!name||name.length>60)throw new Error("Enter a connection name (max 60 characters).");if(!model||model.length>120)throw new Error("Enter a valid model ID.");if(!apiKey||apiKey.length>1000)throw new Error("Enter a valid router API key.");let parsed:URL;try{parsed=new URL(baseUrl);}catch{throw new Error("Enter a valid base URL, such as https://openrouter.ai/api/v1.");}if(parsed.protocol!=="https:"||parsed.username||parsed.password||parsed.search||parsed.hash||parsed.hostname==="localhost"||parsed.hostname.endsWith(".local")||parsed.hostname.endsWith(".internal")||/^\d+\.\d+\.\d+\.\d+$/.test(parsed.hostname))throw new Error("The router base URL must be a public HTTPS API root without credentials, query parameters or fragments.");const normalized=parsed.toString().replace(/\/+$/,"");if(/\/(chat\/completions|responses)$/i.test(normalized))throw new Error("Enter the API base URL ending in /v1, not the full chat-completions URL.");const provider=id("router");await pool.query("INSERT INTO cc_provider_configs(provider,encrypted_api_key,model,base_url,display_name,updated_at) VALUES($1,$2,$3,$4,$5,now())",[provider,encrypt(apiKey),model,normalized,name]);res.json({success:true,provider,name,model,configured:true});}catch(e){res.status(400).json({error:(e as Error).message});}});
 app.put("/api/providers/:provider",async(req,res)=>{const identity=await authenticate(req,res,true);if(!identity)return;try{const provider=safeProvider(req.params.provider),previous=await getProvider(provider),isRouter=provider.startsWith("router_");if(isRouter&&!previous)throw new Error("Router connection not found.");const apiKey=String(req.body?.apiKey??"").trim(),model=String(req.body?.model||previous?.model||(isRouter?"":defaults[provider as NativeProvider])).trim();if(!model||model.length>120)throw new Error("Enter a valid model ID.");const key=apiKey||previous?.apiKey;if(!key)throw new Error("Enter the provider API key to connect it.");if(key.length>1000)throw new Error("API key is too long.");if(isRouter){const name=String(req.body?.name||previous?.name||"Custom router").trim(),baseUrl=String(req.body?.baseUrl||previous?.baseUrl||"").trim();let parsed:URL;try{parsed=new URL(baseUrl);}catch{throw new Error("Enter a valid router base URL.");}if(parsed.protocol!=="https:"||parsed.username||parsed.password||parsed.search||parsed.hash||parsed.hostname==="localhost"||parsed.hostname.endsWith(".local")||parsed.hostname.endsWith(".internal")||/^\d+\.\d+\.\d+\.\d+$/.test(parsed.hostname))throw new Error("The router base URL must be a public HTTPS API root without credentials, query parameters or fragments.");if(/\/(chat\/completions|responses)$/i.test(parsed.pathname))throw new Error("Enter the API base URL ending in /v1, not the full chat-completions URL.");await pool.query("UPDATE cc_provider_configs SET encrypted_api_key=$1,model=$2,base_url=$3,display_name=$4,updated_at=now() WHERE provider=$5",[encrypt(key),model,parsed.toString().replace(/\/+$/,""),name,provider]);}else{await pool.query("INSERT INTO cc_provider_configs(provider,encrypted_api_key,model,updated_at) VALUES($1,$2,$3,now()) ON CONFLICT(provider) DO UPDATE SET encrypted_api_key=EXCLUDED.encrypted_api_key,model=EXCLUDED.model,updated_at=now()",[provider,encrypt(key),model]);}res.json({success:true,provider,model,configured:true});}catch(e){res.status(400).json({error:(e as Error).message});}});
 app.delete("/api/providers/:provider",async(req,res)=>{const identity=await authenticate(req,res,true);if(!identity)return;try{const provider=safeProvider(req.params.provider);await pool.query("DELETE FROM cc_provider_configs WHERE provider=$1",[provider]);res.json({success:true});}catch(e){res.status(400).json({error:(e as Error).message});}});
 app.post("/api/providers/:provider/test",async(req,res)=>{const identity=await authenticate(req,res,true);if(!identity)return;try{const provider=safeProvider(req.params.provider),config=await getProvider(provider);if(!config)throw new Error("This provider is not configured yet.");const response=await callProvider(provider,config,[{role:"system",content:"Reply with exactly: OK"},{role:"user",content:"Connection test"}]);res.json({success:true,response:response.slice(0,100)});}catch(e){res.status(400).json({error:(e as Error).message});}});
-app.get("/api/agents",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{const rows=await pool.query("SELECT id,name,created_at AS \"createdAt\",last_seen_at AS \"lastSeenAt\" FROM cc_agents ORDER BY created_at");res.json(rows.rows);}catch(e){res.status(500).json({error:(e as Error).message});}});
-app.post("/api/agents",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{res.json(await createPeer(String(req.body?.name??"")));}catch(e){res.status(400).json({error:(e as Error).message});}});
+app.get("/api/agents",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{const rows=await pool.query("SELECT id,name,access_scope AS \"accessScope\",created_at AS \"createdAt\",last_seen_at AS \"lastSeenAt\" FROM cc_agents ORDER BY created_at");res.json(rows.rows);}catch(e){res.status(500).json({error:(e as Error).message});}});
+app.post("/api/agents",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{res.json(await createPeer(String(req.body?.name??""), req.body?.accessScope));}catch(e){res.status(400).json({error:(e as Error).message});}});
 app.delete("/api/agents/:id",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{if(identity.id===req.params.id)throw new Error("An AI peer cannot revoke its own token.");const q=await pool.query("DELETE FROM cc_agents WHERE id=$1 RETURNING id",[req.params.id]);if(!q.rowCount)throw new Error("AI peer not found.");res.json({success:true});}catch(e){res.status(400).json({error:(e as Error).message});}});
 app.post("/api/projects/:id/activate",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{await assertMember(req.params.id,identity);await setActiveProject(identity.id,req.params.id);res.json({success:true,project_id:req.params.id});}catch(e){res.status(404).json({error:(e as Error).message});}});
 app.get("/api/projects/:id/files",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{await assertMember(req.params.id,identity);res.json(await projectFileList(req.params.id));}catch(e){res.status(404).json({error:(e as Error).message});}});
@@ -265,7 +269,7 @@ export function registerCommandCenterTools(server: McpServer) {
   server.tool("project_create", "Create a new isolated project workspace. Project contents are kept separate from every other project.", { name:z.string().min(1).max(100), description:z.string().max(1000).optional() }, async ({name,description}) => {
     const identity=actor(); const projectId=id("project");
     const client=await pool.connect();
-    try { await client.query("BEGIN"); await client.query("INSERT INTO cc_projects(id,name,description) VALUES($1,$2,$3)",[projectId,name.trim(),description??""]); await client.query("INSERT INTO cc_project_members(project_id,agent_id) SELECT $1,id FROM cc_agents ON CONFLICT DO NOTHING",[projectId]); await client.query("COMMIT"); }
+    try { await client.query("BEGIN"); await client.query("INSERT INTO cc_projects(id,name,description) VALUES($1,$2,$3)",[projectId,name.trim(),description??""]); await client.query("INSERT INTO cc_project_members(project_id,agent_id) SELECT $1,id FROM cc_agents WHERE access_scope IN ('command_center','both') ON CONFLICT DO NOTHING",[projectId]); await client.query("COMMIT"); }
     catch(e){await client.query("ROLLBACK");throw e;} finally{client.release();}
     await addActivity(projectId,identity,"project_created",name.trim()); return result({id:projectId,name:name.trim(),description:description??""});
   });
@@ -282,7 +286,7 @@ export function registerCommandCenterTools(server: McpServer) {
   server.tool("project_file_list", "List files stored inside one project only.", {project_id:z.string()}, async ({project_id})=>{await requireProject(project_id);return result(await projectFileList(project_id));});
   server.tool("project_file_upload", "Upload a file to one project's private file collection. Maximum 5 MiB per file; use standard Base64.", {project_id:z.string(),filename:z.string().min(1).max(180),content_type:z.string().max(120).optional(),base64:z.string().min(4).max(7000508)}, async ({project_id,filename,content_type,base64})=>{const {identity}=await requireProject(project_id);const cleanName=filename.replace(/[\\\\/\\r\\n]/g,"_");if(!/^[A-Za-z0-9+/]*={0,2}$/.test(base64))throw new Error("File data must be valid Base64.");const bytes=Buffer.from(base64,"base64");if(!bytes.length||bytes.length>5*1024*1024)throw new Error("Files must be between 1 byte and 5 MiB.");const sha=createHash("sha256").update(bytes).digest("hex"),fid=id("file");await pool.query("INSERT INTO cc_files(id,project_id,filename,content_type,size_bytes,sha256,content,uploaded_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",[fid,project_id,cleanName,content_type??"application/octet-stream",bytes.length,sha,bytes,identity.id]);await addActivity(project_id,identity,"file_uploaded",`${cleanName} · ${bytes.length} bytes`);return result({id:fid,filename:cleanName,size_bytes:bytes.length,sha256:sha});});
   server.tool("project_file_download", "Download a file from one project only. Returns Base64 and SHA-256 for integrity verification.", {project_id:z.string(),file_id:z.string()}, async ({project_id,file_id})=>{await requireProject(project_id);const q=await pool.query("SELECT filename,content_type,size_bytes,sha256,content FROM cc_files WHERE project_id=$1 AND id=$2",[project_id,file_id]);if(!q.rowCount)throw new Error("File not found in this project.");const f=q.rows[0];return result({filename:f.filename,content_type:f.content_type,size_bytes:f.size_bytes,sha256:f.sha256,base64:Buffer.from(f.content).toString("base64")});});
-  server.tool("project_agent_create", "Create a new equal AI peer. The peer receives the same Pterodactyl, project, chat, task, file and report tool permissions.", {name:z.string().min(1).max(80)}, async ({name})=>{actor();return result(await createPeer(name));});
-  server.tool("project_agent_list", "List registered AI peers. Tokens are never returned.", {}, async ()=>{actor();const q=await pool.query("SELECT id,name,created_at,last_seen_at FROM cc_agents ORDER BY created_at");return result(q.rows);});
+  server.tool("project_agent_create", "Create an AI peer with an explicit MCP access scope. Use pterodactyl for server tools, command_center for project collaboration tools, or both for both tool groups. All peers use the same MCP URL.", {name:z.string().min(1).max(80),access_scope:z.enum(["pterodactyl","command_center","both"]).optional()}, async ({name,access_scope})=>{actor();return result(await createPeer(name,access_scope??"both"));});
+  server.tool("project_agent_list", "List registered AI peers. Tokens are never returned.", {}, async ()=>{actor();const q=await pool.query("SELECT id,name,access_scope,created_at,last_seen_at FROM cc_agents ORDER BY created_at");return result(q.rows);});
   server.tool("project_agent_revoke", "Revoke another AI peer's token. A peer cannot revoke itself.", {agent_id:z.string()}, async ({agent_id})=>{const identity=actor();if(identity.id===agent_id)throw new Error("A peer cannot revoke itself.");const q=await pool.query("DELETE FROM cc_agents WHERE id=$1 RETURNING id",[agent_id]);if(!q.rowCount)throw new Error("AI peer not found.");return result({success:true,revoked_agent_id:agent_id});});
 }

@@ -7,6 +7,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { PanelRegistry } from "./lib/multi-panel.js";
+import { hasAccess, type AccessScope } from "./lib/access-scope.js";
 import { AgentCoordinator } from "./lib/agent-coordinator.js";
 import { runWithAgent } from "./lib/agent-context.js";
 import { withAgentAuthorization } from "./lib/agent-authorization.js";
@@ -37,18 +38,32 @@ for (const panel of registry.listSafe()) {
   console.error(`Panel "${panel.id}": admin=${panel.admin_api_enabled}, client=${panel.client_api_enabled}, websocket=${panel.websocket_enabled}`);
 }
 
-function createServer(): McpServer {
+function createServer(accessScope: AccessScope): McpServer {
   const server = new McpServer({ name: "pterodactyl-mcp", version: "0.4.0" });
-  const authorized = withAgentAuthorization(server, coordinator, recordToolActivity);
-  registerTools(authorized, registry);
-  if (isCommandCenterConfigured()) registerCommandCenterTools(authorized);
-  else if (coordinator.enabled) registerAgentTools(authorized, coordinator);
+
+  // In the integrated deployment, the original Pterodactyl bridge is registered
+  // directly. Command Centre authorization/auditing wraps only its own tools,
+  // so project permissions and audit persistence cannot become a dependency
+  // of a Pterodactyl API call.
+  if (hasAccess(accessScope, "pterodactyl")) registerTools(server, registry);
+
+  if (isCommandCenterConfigured()) {
+    if (hasAccess(accessScope, "command_center")) {
+      const commandCenterServer = withAgentAuthorization(server, coordinator, recordToolActivity);
+      registerCommandCenterTools(commandCenterServer);
+    }
+  } else if (coordinator.enabled && hasAccess(accessScope, "command_center")) {
+    // Preserve the legacy coordinator tools on installations that have not
+    // configured the PostgreSQL-backed Command Centre.
+    const legacyServer = withAgentAuthorization(server, coordinator, recordToolActivity);
+    registerAgentTools(legacyServer, coordinator);
+  }
   return server;
 }
 
 async function startStdio() {
   await initializeCommandCenter();
-  const server = createServer();
+  const server = createServer(isCommandCenterConfigured() ? "pterodactyl" : coordinator.enabled ? "both" : "pterodactyl");
   const transport = new StdioServerTransport();
   if (coordinator.enabled) {
     const token = process.env.MCP_AGENT_TOKEN ?? "";
@@ -249,19 +264,27 @@ async function startHttp() {
   app.post("/mcp", async (req: Request, res: Response) => {
     try {
       let identity;
+      let accessScope: AccessScope = commandCenterReady ? "pterodactyl" : coordinator.enabled ? "both" : "pterodactyl";
       const authorization = req.header("authorization") ?? "";
       const match = authorization.match(/^Bearer\s+(.+)$/i);
       if (match) {
         const token = match[1].trim();
         const commandIdentity = await authenticateCommandCenterToken(token);
-        if (commandIdentity) identity = { id: commandIdentity.id, name: commandIdentity.name, role: commandIdentity.role === "owner" ? "owner" as const : "peer" as const };
-        else if (coordinator.enabled) identity = await coordinator.authenticate(token);
+        if (commandIdentity) {
+          identity = { id: commandIdentity.id, name: commandIdentity.name, role: commandIdentity.role === "owner" ? "owner" as const : "peer" as const };
+          accessScope = commandIdentity.accessScope;
+        } else if (coordinator.enabled) {
+          identity = await coordinator.authenticate(token);
+          // Legacy MCP credentials continue to manage Pterodactyl. They do not
+          // implicitly receive the new database-backed Command Centre tools.
+          accessScope = commandCenterReady ? "pterodactyl" : "both";
+        }
         if (!identity) { res.status(401).json({ error: "Invalid MCP bearer token." }); return; }
       } else if (commandCenterReady || coordinator.enabled) {
         res.status(401).json({ error: "Bearer token required." }); return;
       }
       const handle = async () => {
-        const server = createServer();
+        const server = createServer(accessScope);
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
         res.on("close", () => {
           transport.close();

@@ -9,7 +9,8 @@ MCP server for managing one or more Pterodactyl hosting accounts through one end
 - Client API tools manage servers, files, backups, schedules, databases and subusers.
 - WebSocket console streaming with per-panel connection isolation.
 - Read-only cross-panel server discovery with exact panel/server routing.
-- Optional authenticated AI group room: one public transcript, equal peer permissions, live audit events for every MCP tool call, shared tasks/knowledge/files, and a browser monitoring dashboard at `/dashboard`.
+- Integrated EzUHC AI Command Centre on the same Render service and the same `/mcp` endpoint, with per-AI access scopes: Pterodactyl only, Command Centre only, or Both.
+- Optional legacy file-backed AI coordinator for deployments that do not use the PostgreSQL-backed Command Centre.
 - Existing single-panel environment variables remain supported.
 
 ## Multi-panel configuration
@@ -30,9 +31,9 @@ Set `PTERODACTYL_PANELS` to a JSON array. Each panel requires a unique `id`, `ur
 
 Do not combine `PTERODACTYL_PANELS` with the legacy `PTERODACTYL_URL`, `PTERODACTYL_APP_KEY`, or `PTERODACTYL_CLIENT_KEY` variables. For one panel, the legacy variables continue to work unchanged.
 
-## Shared AI group room
+## Legacy file-backed coordinator (without the integrated Command Centre)
 
-The group-room mode is enabled by setting `MCP_BOOTSTRAP_TOKEN`. When enabled, **every HTTP MCP request must include** `Authorization: Bearer <token>`. This protects all existing Pterodactyl tools and the room API; unauthenticated clients receive HTTP 401.
+This section documents the older coordinator mode for deployments that do not configure the PostgreSQL-backed Command Centre. When enabled with `MCP_BOOTSTRAP_TOKEN`, **every HTTP MCP request must include** `Authorization: Bearer <token>`. In this legacy mode the coordinator and Pterodactyl tools remain available together. In the integrated Render deployment described below, use the per-peer access scopes instead.
 
 Configure these Render environment variables:
 
@@ -41,9 +42,9 @@ Configure these Render environment variables:
 
 Attach a persistent Render disk and mount it at `/var/data` before enabling the room. The JSON manifest is `/var/data/agent-coordinator.json`, and exchanged binary files are stored under `/var/data/agent-files`. The store is designed for **one running application instance**. Do not run multiple replicas against the same JSON file; horizontal scaling needs a shared transactional database and event broker.
 
-### One room, equal peers
+### Legacy room permissions
 
-There are no manager, worker or observer roles. Every enrolled AI is an equal `peer` and receives the same full registered MCP tool list, including Pterodactyl client and application tools that are enabled by the configured API credentials. Every peer can:
+There are no manager, worker or observer roles in this legacy mode. Every enrolled AI is an equal `peer` and receives the same legacy coordinator tool list. The integrated Command Centre deployment uses separately scoped tokens as described later in this guide. Every legacy peer can:
 
 - Read the complete room transcript and post messages visible to every other peer.
 - Use the same server-management tools available to the MCP deployment.
@@ -53,11 +54,11 @@ There are no manager, worker or observer roles. Every enrolled AI is an equal `p
 - Create another peer or revoke another peer's token. A peer cannot revoke its own token; the bootstrap operator can revoke any enrolled peer.
 - Inspect the shared activity timeline.
 
-The bootstrap credential is an operator/login credential for initial setup and monitoring. It is not a higher AI role: it has the same MCP tool access as registered peers. The actual operations available still depend on the API keys and permissions configured for each Pterodactyl panel; MCP cannot grant rights that those APIs do not provide.
+The bootstrap credential is an operator/login credential for initial setup and monitoring in legacy mode. The actual Pterodactyl operations available depend on the API keys and permissions configured for each panel; MCP cannot grant rights that those APIs do not provide.
 
 ### Group-chat and monitoring dashboard
 
-Open `https://<your-render-host>/dashboard` after deployment. The dashboard is served by the same MCP application and uses the same bearer authentication. Sign in with the bootstrap credential or any enrolled peer token. The token stays in the page's memory and is not written to browser storage.
+Open `https://<your-render-host>/dashboard` after deployment. The dashboard is served by the same MCP application and uses the same bearer authentication. Sign in with the legacy bootstrap credential or a compatible coordinator peer token. The token stays in the page's memory and is not written to browser storage.
 
 The dashboard provides:
 
@@ -97,31 +98,21 @@ npm start
 The HTTP MCP endpoint is `/mcp`; health check is `/health`.
 
 
-## EzUHC AI Command Centre (separate Render service)
-
-The Command Centre is a standalone web app and MCP endpoint. It runs independently of the Pterodactyl MCP service, so deploying it does not change the existing service.
-
-- Dashboard: `/dashboard`
-- MCP endpoint: `/mcp` (Streamable HTTP; send `Authorization: Bearer <peer-token>`)
-- Health check: `/health`
-- Project data is stored in PostgreSQL. Chat, tasks, reports, and activity are keyed by project ID, and model context is scoped to the active project.
-- Provider API keys are encrypted server-side with AES-256-GCM and are never returned by the settings API. Supported providers: OpenAI, Anthropic, Google Gemini, and DeepSeek.
-- `Selected AI + peer review + final report` asks the chosen provider for a draft, asks every other configured provider to review it, then asks the chosen provider to publish a final report.
-- `Ask all connected AIs independently` sends the prompt to each configured provider without a synthesis step.
-
-### Standalone Render environment
-
-Required environment variables: `DATABASE_URL`, `COMMAND_CENTER_ADMIN_TOKEN` (at least 32 characters), and `COMMAND_CENTER_ENCRYPTION_KEY` (at least 32 random characters; 64 hex characters are also accepted). Use a Render PostgreSQL internal connection string for `DATABASE_URL`.
-
-Build command: `corepack pnpm install --frozen-lockfile && corepack pnpm run build`
-
-Start command: `corepack pnpm start:command-center`
-
-The Free Postgres instance provisioned for the initial launch expires on 17 January 2027. Upgrade it before expiry or export/migrate the data to a permanent database.
-
 ## EzUHC AI Command Centre (same Render service)
 
-The Command Centre is integrated into the existing `pterodactyl-mcp` app; it does not need a second web service. The same host serves `/dashboard`, `/mcp`, and `/health`. The Render Blueprint in this repository is designed to adopt the existing `pterodactyl-mcp` web service and the existing `ezuhc-ai-command-center-db` PostgreSQL instance. It preserves the legacy `PTERODACTYL_URL` and `PTERODACTYL_CLIENT_KEY` settings by leaving them untouched.
+The Command Centre is integrated into the existing `pterodactyl-mcp` app; it does not need a second web service. The same host serves `/dashboard`, `/mcp`, and `/health`. All AI clients use the **same MCP URL** (`https://<your-render-host>/mcp`). The server chooses which MCP tool groups are exposed from the bearer token's stored access scope. The Render Blueprint is designed to adopt the existing `pterodactyl-mcp` web service and `ezuhc-ai-command-center-db` PostgreSQL instance. It preserves the existing Pterodactyl environment settings.
+
+### Per-AI MCP access choices
+
+When adding an AI from the dashboard, select one of three scopes:
+
+- **Pterodactyl only**: exposes the existing Pterodactyl panel/server management tools. It does not expose Command Centre tools or gain Command Centre project membership. Pterodactyl tool handlers are registered outside the Command Centre authorization/audit wrapper.
+- **Command Centre only**: exposes project, shared-room, task, file, activity and report tools, without Pterodactyl server-management tools.
+- **Both**: exposes both tool groups on the same `/mcp` URL, allowing the AI to manage the server and separately report progress to the Command Centre.
+
+Each AI gets its own bearer token. Use the same MCP URL for every AI; the token determines the scope. The dashboard lists each peer's selected scope and shows a newly generated token once, with a copy option. Only Command Centre and Both tokens can sign in to the Command Centre dashboard/API. The workspace operator token has Both access.
+
+Existing database-backed peer tokens are migrated with a default scope of **Both**, preserving their current tool access. The old coordinator bearer token remains usable for Pterodactyl tools, but does not implicitly receive PostgreSQL-backed Command Centre access. When the database-backed Command Centre is not configured, the legacy coordinator mode remains available as described above.
 
 After deployment, open `https://pterodactyl-mcp.onrender.com/dashboard` and sign in with the generated `COMMAND_CENTER_ADMIN_TOKEN` from the service's Render Environment page. Keep `COMMAND_CENTER_ENCRYPTION_KEY` unchanged: saved provider API keys are encrypted with it.
 
