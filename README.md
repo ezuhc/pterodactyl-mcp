@@ -95,3 +95,26 @@ npm start
 ```
 
 The HTTP MCP endpoint is `/mcp`; health check is `/health`.
+
+
+## EzUHC AI Command Centre (separate Render service)
+
+The Command Centre is a standalone web app and MCP endpoint. It runs independently of the Pterodactyl MCP service, so deploying it does not change the existing service.
+
+- Dashboard: `/dashboard`
+- MCP endpoint: `/mcp` (Streamable HTTP; send `Authorization: Bearer <peer-token>`)
+- Health check: `/health`
+- Project data is stored in PostgreSQL. Chat, tasks, reports, and activity are keyed by project ID, and model context is scoped to the active project.
+- Provider API keys are encrypted server-side with AES-256-GCM and are never returned by the settings API. Supported providers: OpenAI, Anthropic, Google Gemini, and DeepSeek.
+- `Selected AI + peer review + final report` asks the chosen provider for a draft, asks every other configured provider to review it, then asks the chosen provider to publish a final report.
+- `Ask all connected AIs independently` sends the prompt to each configured provider without a synthesis step.
+
+### Standalone Render environment
+
+Required environment variables: `DATABASE_URL`, `COMMAND_CENTER_ADMIN_TOKEN` (at least 32 characters), and `COMMAND_CENTER_ENCRYPTION_KEY` (at least 32 random characters; 64 hex characters are also accepted). Use a Render PostgreSQL internal connection string for `DATABASE_URL`.
+
+Build command: `corepack pnpm install --frozen-lockfile && corepack pnpm run build`
+
+Start command: `corepack pnpm start:command-center`
+
+The Free Postgres instance provisioned for the initial launch expires on 17 January 2027. Upgrade it before expiry or export/migrate the data to a permanent database.
