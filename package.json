@@ -1,6 +1,6 @@
 {
   "name": "@duruma/pterodactyl-mcp",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "description": "Pterodactyl MCP server over HTTP",
   "license": "MIT",
   "type": "module",
@@ -10,29 +10,33 @@
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
     "test": "tsc && node --test test/*.test.js",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "pnpm run build"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "dotenv": "^17.4.2",
     "express": "^4.21.0",
     "ws": "^8.23.3",
-    "zod": "^4.6.7"
+    "zod": "^4.6.7",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "@types/express": "^5.0.0",
     "@types/node": "^22.0.0",
     "@types/ws": "^8.18.1",
     "tsx": "^4.19.0",
-    "typescript": "^5.7.0"
+    "typescript": "^5.7.0",
+    "@types/pg": "^8.23.1"
   },
   "files": [
-    "dist"
+    "dist",
+    "public"
   ],
   "engines": {
     "node": ">=18"
   },
   "overrides": {
     "qs": "^6.17.2"
-  }
+  },
+  "packageManager": "pnpm@12.30.1"
 }
