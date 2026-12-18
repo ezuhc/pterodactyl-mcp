@@ -1,6 +1,6 @@
 {
   "name": "@duruma/pterodactyl-mcp",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "description": "Pterodactyl MCP server over HTTP",
   "license": "MIT",
   "type": "module",
@@ -27,7 +27,8 @@
     "typescript": "^5.7.0"
   },
   "files": [
-    "dist"
+    "dist",
+    "public"
   ],
   "engines": {
     "node": ">=18"
