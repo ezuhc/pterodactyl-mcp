@@ -1,61 +1,47 @@
 import type { AgentCoordinator } from "./agent-coordinator.js";
 import { currentAgent } from "./agent-context.js";
 
-// Explicit allowlists are deliberate: a new MCP tool is denied to non-owners
-// until its risk and role access have been reviewed.
-const READ_ONLY_TOOLS = new Set([
-  "pterodactyl_list_panels", "pterodactyl_search_servers",
-  "list_servers", "get_server", "get_resource_usage", "get_server_activity",
-  "list_files", "read_file", "list_databases", "list_schedules", "get_schedule",
-  "list_network_allocations", "list_subusers", "list_backups", "get_backup",
-  "get_account",
-  "websocket_read", "websocket_list", "websocket_status",
-  "admin_list_users", "admin_get_user", "admin_list_nodes", "admin_get_node",
-  "admin_list_allocations", "admin_list_locations",
-  "admin_get_location", "admin_list_servers", "admin_get_server",
-  "admin_list_server_databases", "admin_list_nests", "admin_get_nest",
-  "admin_list_eggs", "admin_get_egg",
-]);
-
-const COORDINATOR_TOOLS = new Set([
-  "agent_create", "agent_list", "agent_revoke", "agent_message_send", "agent_inbox",
-  "agent_team_inbox", "agent_message_mark_read", "task_create", "task_list",
-  "task_assign", "task_claim", "task_update", "knowledge_put", "knowledge_search",
-  "agent_file_upload", "agent_file_list", "agent_file_download",
-  "agent_file_share", "agent_file_delete",
-]);
-
-const WORKER_WRITE_TOOLS = new Set([
-  "write_file", "create_folder", "rename_files", "copy_file",
-  "compress_files", "decompress_file",
-]);
-
-// Managers are trusted operational leads. They can run the server, issue
-// console commands, edit ordinary server files/configuration, manage schedules,
-// and create backups. High-impact deletion, credential, restore, reinstall,
-// panel-administration and remote-download operations remain owner-only.
-const MANAGER_WRITE_TOOLS = new Set([
-  "server_power", "server_command", "write_file", "create_folder", "rename_files",
-  "copy_file", "compress_files", "decompress_file",
-  "create_backup", "toggle_backup_lock", "create_schedule", "update_schedule",
-  "execute_schedule", "create_schedule_task", "update_subuser",
-  "set_primary_allocation", "create_subuser", "update_startup_variable", "rename_server",
-  "websocket_connect", "websocket_disconnect", "websocket_send",
-  "websocket_clear_history",
-]);
-
-export function isToolAllowed(name: string, role: string): boolean {
-  if (role === "owner") return true;
-  // Coordinator tools enforce their own per-operation role and ownership rules.
-  if (COORDINATOR_TOOLS.has(name)) return true;
-  if (READ_ONLY_TOOLS.has(name)) return true;
-  if (role === "observer") return false;
-  if (role === "worker") return WORKER_WRITE_TOOLS.has(name);
-  if (role === "manager") return MANAGER_WRITE_TOOLS.has(name);
-  return false;
+/** Every enrolled AI peer receives the same complete set of MCP tools. */
+export function isToolAllowed(_name: string, role: string): boolean {
+  return role === "owner" || role === "peer";
 }
 
-/** Wraps every registered MCP tool so the authenticated agent's role is checked at execution time. */
+function safeText(value: string): string {
+  return value
+    .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [REDACTED]")
+    .replace(/\b(ptla|ptlc|ezm)_[A-Za-z0-9_-]{8,}\b/g, "$1_[REDACTED]")
+    .replace(/(api[_ -]?key|token|secret|password)\s*[:=]\s*[^\s,;]+/gi, "$1=[REDACTED]")
+    .slice(0, 500);
+}
+
+function safeInput(value: unknown, key = ""): unknown {
+  if (/token|secret|password|authorization|api.?key|app.?key|client.?key|base64|private.?key/i.test(key)) return "[REDACTED]";
+  if (typeof value === "string") return safeText(value);
+  if (typeof value === "number" || typeof value === "boolean" || value === null) return value;
+  if (Array.isArray(value)) return value.slice(0, 12).map((item) => safeInput(item));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).slice(0, 30).map(([childKey, child]) => [childKey, safeInput(child, childKey)]));
+  }
+  return String(value).slice(0, 100);
+}
+
+function outputSummary(value: unknown): string {
+  if (value && typeof value === "object" && Array.isArray((value as { content?: unknown }).content)) {
+    const parts = (value as { content: Array<{ type?: string; text?: string }> }).content;
+    return parts.filter((part) => part.type === "text" && typeof part.text === "string")
+      .map((part) => {
+        const text = part.text ?? "";
+        try { return JSON.stringify(safeInput(JSON.parse(text))); }
+        catch { return safeText(text); }
+      }).join(" | ").slice(0, 1000);
+  }
+  return safeText(JSON.stringify(safeInput(value)) ?? "Completed").slice(0, 1000);
+}
+
+/**
+ * Wrap all registered tools: peers have equal access, and every invocation is
+ * written to the shared audit timeline for the room and monitoring dashboard.
+ */
 export function withAgentAuthorization(server: any, coordinator: AgentCoordinator): any {
   if (!coordinator.enabled) return server;
   const originalTool = server.tool.bind(server);
@@ -68,10 +54,37 @@ export function withAgentAuthorization(server: any, coordinator: AgentCoordinato
           args[3] = async (input: unknown, ...rest: unknown[]) => {
             const agent = currentAgent();
             if (!agent) throw new Error("MCP authentication is required.");
-            if (!isToolAllowed(name, agent.role)) {
-              throw new Error(`Agent '${agent.name}' (${agent.role}) is not permitted to execute '${name}'.`);
+            if (!isToolAllowed(name, agent.role)) throw new Error("This identity is not permitted to execute MCP tools.");
+            const summary = JSON.stringify(safeInput(input));
+            const startedAt = Date.now();
+            await coordinator.recordActivity(agent, {
+              type: "tool_started", tool: name, status: "running", summary: summary?.slice(0, 1200) ?? "{}",
+            });
+            let result: unknown;
+            try {
+              result = await handler(input, ...rest);
+            } catch (error) {
+              try {
+                await coordinator.recordActivity(agent, {
+                  type: "tool_failed", tool: name, status: "error",
+                  summary: `${Date.now() - startedAt} ms · ${safeText(error instanceof Error ? error.message : "Tool failed")}`,
+                });
+              } catch (auditError) {
+                console.error("Failed to persist MCP tool failure audit event:", auditError);
+              }
+              throw error;
             }
-            return handler(input, ...rest);
+            try {
+              await coordinator.recordActivity(agent, {
+                type: "tool_succeeded", tool: name, status: "success",
+                summary: `${Date.now() - startedAt} ms · ${outputSummary(result)}`,
+              });
+            } catch (auditError) {
+              // The underlying tool already succeeded. Do not misreport it as a
+              // failed operation, which could cause an unsafe client retry.
+              console.error("MCP tool succeeded but its completion audit event could not be persisted:", auditError);
+            }
+            return result;
           };
         }
         return originalTool(...args);

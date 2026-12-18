@@ -1,126 +1,118 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { AgentCoordinator } from "../lib/agent-coordinator.js";
-import { currentAgent, type AgentRole } from "../lib/agent-context.js";
+import { currentAgent } from "../lib/agent-context.js";
 
-function requireRole(roles: AgentRole[]) {
+function requireAgent() {
   const agent = currentAgent();
-  if (!agent || !roles.includes(agent.role)) throw new Error(`This operation requires one of these roles: ${roles.join(", ")}.`);
+  if (!agent) throw new Error("MCP authentication is required.");
   return agent;
 }
 const result = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
 
+/** A single shared room: every enrolled AI has the same tools and authority. */
 export function registerAgentTools(server: McpServer, coordinator: AgentCoordinator) {
-  server.tool("agent_create", "Owner or manager. Create a named AI agent and issue its unique bearer token. Managers may create workers and observers only; only the owner may create another manager. The token is shown once; save it as a secret in that AI client's MCP connection.", {
-    name: z.string().min(1).max(80), role: z.enum(["manager", "worker", "observer"]),
-  }, async ({ name, role }) => {
-    const actor = requireRole(["owner", "manager"]);
-    if (actor.role === "manager" && role === "manager") throw new Error("Managers may create workers and observers only. Only the owner can create another manager.");
-    const created = await coordinator.createAgent({ name, role });
-    return result({ ...created, warning: "Save this token now. It cannot be retrieved later; revoke and recreate the agent if lost." });
+  server.tool("agent_create", "Create another equal AI peer in the shared EzUHC room. Every peer has the same MCP tool permissions and room visibility. The new bearer token is shown once; store it only in that AI client's secret MCP configuration.", {
+    name: z.string().min(1).max(80),
+  }, async ({ name }) => {
+    requireAgent();
+    const created = await coordinator.createAgent({ name });
+    return result({ ...created, role: "peer", warning: "Copy this token into the new AI client's Authorization: Bearer header. It cannot be retrieved again." });
   });
 
-  server.tool("agent_list", "List registered AI agents, roles and last-seen times. Tokens are never returned.", {}, async () => {
-    requireRole(["owner", "manager"]);
+  server.tool("agent_list", "List all equal AI peers and their last-seen times. No hierarchy or capability differences exist between peers. Tokens are never returned.", {}, async () => {
+    requireAgent();
     return result(await coordinator.listAgents());
   });
 
-  server.tool("agent_revoke", "Owner or manager. Revoke an AI agent immediately. Managers can revoke workers and observers only; only the owner can revoke another manager.", { agent_id: z.string() }, async ({ agent_id }) => {
-    const actor = requireRole(["owner", "manager"]);
+  server.tool("agent_revoke", "Revoke another AI peer's bearer token. Every peer can manage the team equally; an agent cannot revoke itself.", { agent_id: z.string().min(1) }, async ({ agent_id }) => {
+    const actor = requireAgent();
     return result(await coordinator.revokeAgent(agent_id, actor));
   });
 
-  server.tool("agent_message_send", "Send a direct message to any registered AI agent, or broadcast with recipient='*'. Workers may send direct messages but only owners and managers may broadcast. Messages remain queued until each recipient marks them read. The tool returns the message ID for tracking.", {
-    recipient: z.string().min(1), subject: z.string().max(160).default(""), body: z.string().min(1).max(20000),
-  }, async ({ recipient, subject, body }) => {
-    const agent = requireRole(["owner", "manager", "worker"]);
-    return result({ success: true, ...await coordinator.sendMessage(agent, recipient, subject, body) });
+  server.tool("room_send", "Post a message to the single shared AI group chat. Every agent can read the complete room history; there are no private peer-to-peer messages. Include task IDs and reply context when coordinating work.", {
+    body: z.string().min(1).max(10000),
+  }, async ({ body }) => {
+    const agent = requireAgent();
+    return result(await coordinator.postChat(agent, body));
   });
 
-  server.tool("agent_inbox", "Read unread messages addressed to this AI agent, including broadcasts. Messages are delivered at least once until explicitly acknowledged with agent_message_mark_read.", {
-    limit: z.number().int().min(1).max(100).optional(),
+  server.tool("room_history", "Read recent messages from the shared AI group chat. All communication is visible to every peer and to the authenticated monitoring dashboard.", {
+    limit: z.number().int().min(1).max(500).optional(),
   }, async ({ limit }) => {
-    const agent = requireRole(["owner", "manager", "worker", "observer"]);
-    return result(await coordinator.inbox(agent.id, limit));
+    requireAgent();
+    return result(await coordinator.chatHistory(limit));
   });
 
-  server.tool("agent_team_inbox", "Manager and owner only. Audit recent team messages across agents, including direct messages, task notifications and file-transfer notices.", {
-    limit: z.number().int().min(1).max(200).optional(),
-  }, async ({ limit }) => {
-    requireRole(["owner", "manager"]);
-    return result(await coordinator.teamInbox(limit));
+  server.tool("activity_history", "Read the shared audit timeline, including each AI's MCP tool calls, success/failure, redacted input summary, result summary, group chat posts and team changes.", {
+    after_seq: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(1000).optional(),
+  }, async ({ after_seq, limit }) => {
+    requireAgent();
+    return result(await coordinator.activityHistory(after_seq, limit));
   });
 
-  server.tool("agent_message_mark_read", "Acknowledge a message addressed to this agent so it is removed from the unread inbox. This acknowledgement does not delete the shared message history.", { message_id: z.string() }, async ({ message_id }) => {
-    const agent = requireRole(["owner", "manager", "worker", "observer"]);
-    return result(await coordinator.markRead(agent.id, message_id));
+  server.tool("room_watch", "Wait up to 20 seconds for new group-chat messages or another peer's MCP tool activity. Use last_seq from the previous response as after_seq to continue. Your own tool-audit entries are filtered so this long-poll does not wake itself. This is the MCP-friendly near-real-time way to watch the common room.", {
+    after_seq: z.number().int().min(0).default(0), timeout_ms: z.number().int().min(1000).max(20000).optional(), limit: z.number().int().min(1).max(100).optional(),
+  }, async ({ after_seq, timeout_ms, limit }) => {
+    const agent = requireAgent();
+    return result(await coordinator.waitForActivity(agent.id, after_seq, timeout_ms, limit));
   });
 
-  server.tool("task_create", "Owner or manager. Create a shared AI task and optionally assign it to a specific agent ID. Assignment automatically notifies the recipient.", {
+  server.tool("task_create", "Create a shared task. Any peer can create, assign, claim, reassign and update any task. Assigning a task does not grant extra permissions; it is coordination only.", {
     title: z.string().min(1).max(160), description: z.string().max(20000), assigned_to: z.string().optional(),
   }, async ({ title, description, assigned_to }) => {
-    const agent = requireRole(["owner", "manager"]);
+    const agent = requireAgent();
     return result(await coordinator.createTask({ title, description, createdBy: agent.id, assignedTo: assigned_to }));
   });
 
-  server.tool("task_list", "List shared AI tasks, optionally filtered by status. Visible to every agent, including observers.", {
+  server.tool("task_list", "List the shared task board, optionally filtered by status. Every peer can see every task and result.", {
     status: z.enum(["open", "claimed", "blocked", "review", "done"]).optional(),
-  }, async ({ status }) => result(await coordinator.listTasks(status)));
+  }, async ({ status }) => { requireAgent(); return result(await coordinator.listTasks(status)); });
 
-  server.tool("task_assign", "Owner or manager. Assign or reassign an unfinished task to an agent. Reassignment clears the old claim and automatically notifies the new assignee.", {
+  server.tool("task_assign", "Assign or reassign a task to any registered peer. Every peer has equal authority to coordinate the shared task board.", {
     task_id: z.string(), assigned_to: z.string().min(1),
-  }, async ({ task_id, assigned_to }) => {
-    const agent = requireRole(["owner", "manager"]);
-    return result(await coordinator.assignTask(agent, task_id, assigned_to));
-  });
+  }, async ({ task_id, assigned_to }) => result(await coordinator.assignTask(requireAgent(), task_id, assigned_to)));
 
-  server.tool("task_claim", "Claim an open task. A task assigned to another agent cannot be claimed. The task creator is automatically notified when it is claimed.", { task_id: z.string() }, async ({ task_id }) => {
-    const agent = requireRole(["owner", "manager", "worker"]);
+  server.tool("task_claim", "Claim an open task. Claims are atomic; only one peer can win a simultaneous claim.", { task_id: z.string() }, async ({ task_id }) => {
+    const agent = requireAgent();
     return result(await coordinator.claimTask(agent.id, task_id));
   });
 
-  server.tool("task_update", "Update a claimed task status and publish progress or a result. Workers may update only tasks they claimed. Blocked, review and done updates automatically notify the task creator.", {
+  server.tool("task_update", "Update any task's status and publish progress or results. All peers can update the shared task board; every action is visible in activity history.", {
     task_id: z.string(), status: z.enum(["claimed", "blocked", "review", "done"]), result: z.string().max(30000).optional(),
-  }, async ({ task_id, status, result: taskResult }) => {
-    const agent = requireRole(["owner", "manager", "worker"]);
-    return result(await coordinator.updateTask(agent, task_id, status, taskResult));
-  });
+  }, async ({ task_id, status, result: taskResult }) => result(await coordinator.updateTask(requireAgent(), task_id, status, taskResult)));
 
-  server.tool("knowledge_put", "Add or update shared project knowledge by stable key. Use for architecture decisions, plugin conventions, environment notes and verified server facts; never store credentials.", {
+  server.tool("knowledge_put", "Add or update shared room knowledge. Every peer can read and update this common project context. Do not store passwords, API keys or tokens.", {
     key: z.string().min(1).max(160), content: z.string().min(1).max(30000), tags: z.array(z.string().max(40)).max(20).optional(),
   }, async ({ key, content, tags }) => {
-    const agent = requireRole(["owner", "manager"]);
+    const agent = requireAgent();
     return result(await coordinator.putKnowledge({ key, content, tags: tags ?? [], updatedBy: agent.id }));
   });
 
-  server.tool("knowledge_search", "Search the shared EzUHC project knowledge base using all query terms. Visible to every agent, including observers.", { query: z.string().min(1).max(300) }, async ({ query }) => result(await coordinator.searchKnowledge(query)));
-
-  server.tool("agent_file_upload", "Upload a file into the shared, persistent agent exchange. Supply standard Base64 file bytes and a recipient agent ID, 'owner', or '*' (broadcast). Maximum 5 MiB per file. Workers can send only to the owner or a manager; managers can forward files to any agent or broadcast. The recipient receives an inbox notification.", {
-    filename: z.string().min(1).max(128), content_type: z.string().max(120).optional(), base64: z.string().min(4).max(7000508), recipient: z.string().min(1),
-  }, async ({ filename, content_type, base64, recipient }) => {
-    const agent = requireRole(["owner", "manager", "worker"]);
-    return result(await coordinator.uploadFile(agent, { filename, contentType: content_type, base64, recipient }));
+  server.tool("knowledge_search", "Search shared room knowledge. Every peer has identical read access.", { query: z.string().min(1).max(300) }, async ({ query }) => {
+    requireAgent();
+    return result(await coordinator.searchKnowledge(query));
   });
 
-  server.tool("agent_file_list", "List files this agent can access. Owners and managers can see all exchanged files; workers and observers see files they uploaded or that were explicitly shared with them.", {}, async () => {
-    const agent = requireRole(["owner", "manager", "worker", "observer"]);
-    return result(await coordinator.listFiles(agent));
+  server.tool("agent_file_upload", "Upload a file to the common room file exchange. Every peer can list, download, share and delete room files. Supply standard Base64 bytes; maximum 5 MiB per file. The file is stored on the MCP deployment's persistent data disk.", {
+    filename: z.string().min(1).max(128), content_type: z.string().max(120).optional(), base64: z.string().min(4).max(7000508),
+  }, async ({ filename, content_type, base64 }) => {
+    const agent = requireAgent();
+    return result(await coordinator.uploadFile(agent, { filename, contentType: content_type, base64, recipient: "*" }));
   });
 
-  server.tool("agent_file_download", "Download a shared file by file ID. Returns standard Base64 plus SHA-256 metadata so the receiving AI client can reconstruct and verify the exact bytes. Access is checked for every download.", { file_id: z.string().min(1) }, async ({ file_id }) => {
-    const agent = requireRole(["owner", "manager", "worker", "observer"]);
-    return result(await coordinator.downloadFile(agent, file_id));
+  server.tool("agent_file_list", "List all files in the common AI room. Every peer can see the same files.", {}, async () => {
+    requireAgent();
+    return result(await coordinator.listFiles(requireAgent()));
   });
 
-  server.tool("agent_file_share", "Manager or owner only. Forward an existing file to another agent by ID or broadcast it with recipient='*'. Sharing triggers a notification and does not duplicate the stored bytes.", {
+  server.tool("agent_file_download", "Download a common room file by file ID. Returns Base64 and SHA-256 so the client can verify the exact bytes.", { file_id: z.string().min(1) }, async ({ file_id }) => {
+    return result(await coordinator.downloadFile(requireAgent(), file_id));
+  });
+
+  server.tool("agent_file_share", "Announce or share a room file with another peer. All peers already have read access; this adds a visible activity event and room notification.", {
     file_id: z.string().min(1), recipient: z.string().min(1),
-  }, async ({ file_id, recipient }) => {
-    const agent = requireRole(["owner", "manager"]);
-    return result(await coordinator.shareFile(agent, file_id, recipient));
-  });
+  }, async ({ file_id, recipient }) => result(await coordinator.shareFile(requireAgent(), file_id, recipient)));
 
-  server.tool("agent_file_delete", "Manager or owner only. Delete an exchanged file from shared storage. This does not affect files already downloaded by an AI client.", { file_id: z.string().min(1) }, async ({ file_id }) => {
-    const agent = requireRole(["owner", "manager"]);
-    return result(await coordinator.deleteFile(agent, file_id));
-  });
+  server.tool("agent_file_delete", "Delete a file from the common room exchange. Every peer can manage room files equally.", { file_id: z.string().min(1) }, async ({ file_id }) => result(await coordinator.deleteFile(requireAgent(), file_id)));
 }
