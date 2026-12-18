@@ -24,7 +24,7 @@ async function waitForHealth(url, child) {
   throw new Error("MCP server did not become healthy in time");
 }
 
-test("host-specific stateless MCP endpoints work independently", async (t) => {
+test("single-host stateless MCP endpoint works", async (t) => {
   const port = await freePort();
   const child = spawn(process.execPath, [new URL("../dist/index.js", import.meta.url).pathname], {
     env: {
@@ -32,8 +32,6 @@ test("host-specific stateless MCP endpoints work independently", async (t) => {
       PORT: String(port),
       PTERODACTYL_URL: "https://host-one.invalid",
       PTERODACTYL_CLIENT_KEY: "ptlc_host_one_test",
-      PTERODACTYL_URL_2: "https://host-two.invalid",
-      PTERODACTYL_CLIENT_KEY_2: "ptlc_host_two_test",
     },
     stdio: "ignore",
   });
@@ -41,9 +39,9 @@ test("host-specific stateless MCP endpoints work independently", async (t) => {
 
   const base = `http://127.0.0.1:${port}`;
   const health = await waitForHealth(base, child);
-  assert.deepEqual(health, { status: "ok", host1: true, host2: true });
+  assert.deepEqual(health, { status: "ok", host: "configured" });
 
-  for (const [route, host] of [["/mcp", "host1"], ["/mcp2", "host2"]]) {
+  for (const [route, host] of [["/mcp", "host1"]]) {
     const response = await fetch(`${base}${route}`, {
       method: "POST",
       headers: {
@@ -67,4 +65,7 @@ test("host-specific stateless MCP endpoints work independently", async (t) => {
     const body = await response.text();
     assert.match(body, new RegExp(`pterodactyl-mcp-${host}`));
   }
+
+  const removedRoute = await fetch(`${base}/mcp2`, { method: "POST" });
+  assert.equal(removedRoute.status, 404);
 });

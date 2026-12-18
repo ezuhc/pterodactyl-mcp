@@ -40,17 +40,6 @@ if (!host1Url || (!host1Clients.admin && !host1Clients.client)) {
   process.exit(1);
 }
 
-// Host 2 is optional and isolated behind /mcp2.
-const host2Url = process.env.PTERODACTYL_URL_2;
-const host2Clients = buildClients(
-  host2Url,
-  process.env.PTERODACTYL_APP_KEY_2,
-  process.env.PTERODACTYL_CLIENT_KEY_2,
-);
-const hasHost2 = Boolean(host2Url && (host2Clients.admin || host2Clients.client));
-if (host2Url && !hasHost2) {
-  console.warn("Host 2 URL is set but no Host 2 API key is configured; /mcp2 is disabled.");
-}
 
 function createServer(clients: ToolClients, label: string): McpServer {
   const server = new McpServer({ name: `pterodactyl-mcp-${label}`, version: "0.1.0" });
@@ -95,22 +84,14 @@ function startHttp() {
   app.use(express.json());
 
   app.post("/mcp", createStatelessHandler(host1Clients, "host1"));
-  if (hasHost2) {
-    app.post("/mcp2", createStatelessHandler(host2Clients, "host2"));
-  } else {
-    app.post("/mcp2", (_req: Request, res: Response) => {
-      res.status(503).json({ error: "Host 2 is not configured." });
-    });
-  }
-
   // These booleans indicate configured credentials, not a live upstream API test.
   app.get("/health", (_req: Request, res: Response) => {
-    res.json({ status: "ok", host1: true, host2: hasHost2 });
+    res.json({ status: "ok", host: "configured" });
   });
 
   const port = getPort();
   app.listen(port, () => {
-    console.log(`Pterodactyl MCP bridge listening on port ${port}; Host 1=/mcp; Host 2=${hasHost2 ? "/mcp2" : "disabled"}`);
+    console.log(`Pterodactyl MCP bridge listening on port ${port}; MCP=/mcp`);
   });
 }
 

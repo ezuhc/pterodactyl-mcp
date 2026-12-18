@@ -1,23 +1,18 @@
-# Multi-Host Pterodactyl MCP Bridge
+# Pterodactyl MCP Bridge
 
-One Render Node.js service exposes isolated, stateless MCP endpoints for Pterodactyl hosts.
+A single-host, stateless MCP bridge for one Pterodactyl panel.
 
-## Host 1 (required)
-- `PTERODACTYL_URL`
-- `PTERODACTYL_CLIENT_KEY` (optional `PTERODACTYL_APP_KEY`)
-- MCP endpoint: `/mcp`
+## Render environment variables
+- `PTERODACTYL_URL` — panel base URL
+- `PTERODACTYL_CLIENT_KEY` — Client API key (or `PTERODACTYL_APP_KEY` for Admin API tools)
 
-## Host 2 (optional)
-- `PTERODACTYL_URL_2`
-- `PTERODACTYL_CLIENT_KEY_2` (optional `PTERODACTYL_APP_KEY_2`)
-- MCP endpoint: `/mcp2`
+## MCP endpoint
+`https://<your-render-service>.onrender.com/mcp`
 
 ## Health
-`GET /health` returns `status`, `host1`, and `host2`. The host booleans report whether credentials are configured; they do not claim the upstream panel API has been reached successfully.
+`GET /health` reports that the bridge process is running and its panel credentials are configured. It does not guarantee the upstream panel is reachable.
 
-Both MCP routes use stateless Streamable HTTP transports, so Render restarts do not depend on in-memory MCP session IDs.
+The MCP transport is stateless Streamable HTTP.
 
 Build: `corepack pnpm install --frozen-lockfile && corepack pnpm build`
 Start: `corepack pnpm start`
-
-**Security:** The guide's no-sign-in connector model means anyone who obtains an endpoint URL can invoke the configured Pterodactyl tools. Keep both URLs private and do not post them in public chats or screenshots.
