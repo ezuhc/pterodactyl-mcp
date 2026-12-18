@@ -2,6 +2,7 @@
 
 import "dotenv/config";
 import express, { Request, Response } from "express";
+import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -36,7 +37,7 @@ for (const panel of registry.listSafe()) {
 }
 
 function createServer(): McpServer {
-  const server = new McpServer({ name: "pterodactyl-mcp", version: "0.3.0" });
+  const server = new McpServer({ name: "pterodactyl-mcp", version: "0.4.0" });
   const authorized = withAgentAuthorization(server, coordinator);
   registerTools(authorized, registry);
   if (coordinator.enabled) registerAgentTools(authorized, coordinator);
@@ -59,6 +60,165 @@ async function startStdio() {
 function startHttp() {
   const app = express();
   app.use(express.json({ limit: "8mb" }));
+
+  async function dashboardIdentity(req: Request, res: Response) {
+    if (!coordinator.enabled) {
+      res.status(503).json({ error: "The monitoring room requires MCP_BOOTSTRAP_TOKEN to be configured." });
+      return undefined;
+    }
+    const authorization = req.header("authorization") ?? "";
+    const match = authorization.match(/^Bearer\s+(.+)$/i);
+    if (!match) {
+      res.status(401).json({ error: "Sign in with an AI peer or dashboard operator bearer token." });
+      return undefined;
+    }
+    const identity = await coordinator.authenticate(match[1].trim());
+    if (!identity) {
+      res.status(401).json({ error: "Invalid or revoked bearer token." });
+      return undefined;
+    }
+    return identity;
+  }
+
+  app.get("/dashboard", (_req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+    res.sendFile(join(process.cwd(), "public", "dashboard.html"));
+  });
+
+  app.get("/api/dashboard/snapshot", async (req: Request, res: Response) => {
+    try {
+      const identity = await dashboardIdentity(req, res);
+      if (!identity) return;
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ ...(await coordinator.dashboardSnapshot()), currentAgent: identity });
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : "Dashboard snapshot failed." });
+    }
+  });
+
+  app.get("/api/dashboard/events", async (req: Request, res: Response) => {
+    let unsubscribe: (() => void) | undefined;
+    let heartbeat: NodeJS.Timeout | undefined;
+    try {
+      const identity = await dashboardIdentity(req, res);
+      if (!identity) return;
+      const rawAfter = Number(req.query.after ?? req.header("last-event-id") ?? 0);
+      const afterSeq = Number.isSafeInteger(rawAfter) && rawAfter > 0 ? rawAfter : 0;
+      res.status(200);
+      res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache, no-transform");
+      res.setHeader("Connection", "keep-alive");
+      res.setHeader("X-Accel-Buffering", "no");
+      res.flushHeaders();
+      const send = (event: { seq: number }) => {
+        if (!res.destroyed && !res.writableEnded) res.write(`id: ${event.seq}\nevent: activity\ndata: ${JSON.stringify(event)}\n\n`);
+      };
+      const subscription = await coordinator.subscribeEvents(send, afterSeq);
+      unsubscribe = subscription.unsubscribe;
+      if (subscription.resetRequired) res.write(`event: reset\ndata: ${JSON.stringify({ reason: "Event history retention window was exceeded; reload the snapshot." })}\n\n`);
+      for (const event of subscription.backlog) send(event);
+      res.write(`event: connected\ndata: ${JSON.stringify({ agent_id: identity.id, after_seq: afterSeq })}\n\n`);
+      const bearerToken = (req.header("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+      heartbeat = setInterval(async () => {
+        if (res.destroyed || res.writableEnded) return;
+        try {
+          const stillValid = await coordinator.authenticate(bearerToken);
+          if (!stillValid) {
+            res.write(`event: auth_revoked\ndata: ${JSON.stringify({ error: "This peer token was revoked." })}\n\n`);
+            res.end();
+            return;
+          }
+          res.write(": heartbeat\n\n");
+        } catch {
+          res.end();
+        }
+      }, 20000);
+      res.on("close", () => {
+        if (heartbeat) clearInterval(heartbeat);
+        unsubscribe?.();
+      });
+    } catch (error) {
+      if (heartbeat) clearInterval(heartbeat);
+      unsubscribe?.();
+      if (!res.headersSent) res.status(500).json({ error: error instanceof Error ? error.message : "Event stream failed." });
+      else res.end();
+    }
+  });
+
+  app.post("/api/dashboard/chat", async (req: Request, res: Response) => {
+    try {
+      const identity = await dashboardIdentity(req, res);
+      if (!identity) return;
+      if (typeof req.body?.body !== "string") { res.status(400).json({ error: "A message body is required." }); return; }
+      res.json(await coordinator.postChat(identity, req.body.body));
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : "Could not post message." });
+    }
+  });
+
+  app.post("/api/dashboard/agents", async (req: Request, res: Response) => {
+    try {
+      const identity = await dashboardIdentity(req, res);
+      if (!identity) return;
+      if (typeof req.body?.name !== "string") { res.status(400).json({ error: "An agent name is required." }); return; }
+      res.json(await coordinator.createAgent({ name: req.body.name }));
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : "Could not create peer." });
+    }
+  });
+
+  app.post("/api/dashboard/revoke", async (req: Request, res: Response) => {
+    try {
+      const identity = await dashboardIdentity(req, res);
+      if (!identity) return;
+      if (typeof req.body?.agent_id !== "string") { res.status(400).json({ error: "An agent ID is required." }); return; }
+      res.json(await coordinator.revokeAgent(req.body.agent_id, identity));
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : "Could not revoke peer." });
+    }
+  });
+
+  app.post("/api/dashboard/files", async (req: Request, res: Response) => {
+    try {
+      const identity = await dashboardIdentity(req, res);
+      if (!identity) return;
+      if (typeof req.body?.filename !== "string" || typeof req.body?.base64 !== "string") {
+        res.status(400).json({ error: "Filename and Base64 file bytes are required." }); return;
+      }
+      const uploaded = await coordinator.uploadFile(identity, {
+        filename: req.body.filename,
+        contentType: typeof req.body.contentType === "string" ? req.body.contentType : undefined,
+        base64: req.body.base64,
+        recipient: "*",
+      });
+      await coordinator.recordActivity(identity, { type: "file_uploaded", summary: `${uploaded.filename} · ${uploaded.sizeBytes} bytes · SHA-256 ${uploaded.sha256}` });
+      res.json(uploaded);
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : "File upload failed." });
+    }
+  });
+
+  app.get("/api/dashboard/files/:id", async (req: Request, res: Response) => {
+    try {
+      const identity = await dashboardIdentity(req, res);
+      if (!identity) return;
+      const fileId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+      const file = await coordinator.downloadFile(identity, fileId);
+      await coordinator.recordActivity(identity, { type: "file_downloaded", summary: `${file.filename} · ${file.sizeBytes} bytes` });
+      const safeName = file.filename.replace(/[\"\r\n]/g, "_");
+      res.setHeader("Content-Type", file.contentType);
+      res.setHeader("Content-Length", String(file.sizeBytes));
+      res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
+      res.setHeader("X-Content-SHA256", file.sha256);
+      res.send(Buffer.from(file.base64, "base64"));
+    } catch (error) {
+      res.status(404).json({ error: error instanceof Error ? error.message : "File not found." });
+    }
+  });
 
   app.post("/mcp", async (req: Request, res: Response) => {
     try {

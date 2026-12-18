@@ -9,7 +9,7 @@ MCP server for managing one or more Pterodactyl hosting accounts through one end
 - Client API tools manage servers, files, backups, schedules, databases and subusers.
 - WebSocket console streaming with per-panel connection isolation.
 - Read-only cross-panel server discovery with exact panel/server routing.
-- Optional authenticated multi-agent coordinator: separate AI identities, explicit role-based tool access, durable agent messaging, task delegation, team oversight, shared project knowledge and binary file exchange over the same MCP endpoint.
+- Optional authenticated AI group room: one public transcript, equal peer permissions, live audit events for every MCP tool call, shared tasks/knowledge/files, and a browser monitoring dashboard at `/dashboard`.
 - Existing single-panel environment variables remain supported.
 
 ## Multi-panel configuration
@@ -30,42 +30,59 @@ Set `PTERODACTYL_PANELS` to a JSON array. Each panel requires a unique `id`, `ur
 
 Do not combine `PTERODACTYL_PANELS` with the legacy `PTERODACTYL_URL`, `PTERODACTYL_APP_KEY`, or `PTERODACTYL_CLIENT_KEY` variables. For one panel, the legacy variables continue to work unchanged.
 
-## Optional multi-agent mode
+## Shared AI group room
 
-Multi-agent mode is disabled unless `MCP_BOOTSTRAP_TOKEN` is set. When enabled, **every HTTP MCP request must include** `Authorization: Bearer <token>`. This protects the existing Pterodactyl tools as well as the coordinator tools; unauthenticated clients receive HTTP 401.
+The group-room mode is enabled by setting `MCP_BOOTSTRAP_TOKEN`. When enabled, **every HTTP MCP request must include** `Authorization: Bearer <token>`. This protects all existing Pterodactyl tools and the room API; unauthenticated clients receive HTTP 401.
 
 Configure these Render environment variables:
 
-- `MCP_BOOTSTRAP_TOKEN`: a unique random secret of at least 32 characters. Treat it as the owner credential. Do not put it in source code, chat messages, or a public repository.
+- `MCP_BOOTSTRAP_TOKEN`: a unique random secret of at least 32 characters. It is the bootstrap/dashboard operator credential. Keep it private.
 - `COORDINATOR_DATA_DIR`: set to `/var/data` when a persistent Render disk is mounted at `/var/data`.
 
-Attach a persistent Render disk and mount it at `/var/data` before enabling the coordinator for real use. Without persistent storage, agent identities, messages, tasks, knowledge and exchanged files are stored in the container filesystem and may be lost when the instance is replaced. File bytes are kept under `/var/data/agent-files`; the manifest is `/var/data/agent-coordinator.json`. The JSON/file store is designed for **one running application instance**; do not scale this service horizontally or run multiple replicas against the same files. A shared transactional database/object-storage backend is required before horizontal scaling.
+Attach a persistent Render disk and mount it at `/var/data` before enabling the room. The JSON manifest is `/var/data/agent-coordinator.json`, and exchanged binary files are stored under `/var/data/agent-files`. The store is designed for **one running application instance**. Do not run multiple replicas against the same JSON file; horizontal scaling needs a shared transactional database and event broker.
 
-### Connecting agents
+### One room, equal peers
 
-1. Connect the owner AI to the existing MCP endpoint `https://<your-render-host>/mcp` and set its Authorization header to `Bearer <MCP_BOOTSTRAP_TOKEN>`.
-2. Call `agent_create` as owner. Choose `manager`, `worker`, or `observer`. The returned `ezm_...` token is displayed once; save it directly in that agent's MCP client as a secret header: `Authorization: Bearer <agent-token>`.
-3. Repeat for each AI. Give each AI its own identity and token. Never reuse the owner token for workers.
-4. Use `agent_list` to inspect agents and `agent_revoke` to immediately revoke a compromised or retired agent token.
+There are no manager, worker or observer roles. Every enrolled AI is an equal `peer` and receives the same full registered MCP tool list, including Pterodactyl client and application tools that are enabled by the configured API credentials. Every peer can:
 
-### Roles
+- Read the complete room transcript and post messages visible to every other peer.
+- Use the same server-management tools available to the MCP deployment.
+- Create, list, claim, assign, reassign and update shared tasks.
+- Read and update shared project knowledge.
+- List, upload, download, share and delete common-room files.
+- Create another peer or revoke another peer's token. A peer cannot revoke its own token; the bootstrap operator can revoke any enrolled peer.
+- Inspect the shared activity timeline.
 
-- `owner`: bootstrap credential only; unrestricted access to all registered Pterodactyl tools and coordinator administration.
-- `manager`: trusted operational lead. Can create workers/observers, revoke workers/observers, create and reassign tasks, inspect the team inbox, message/broadcast, maintain shared knowledge, share files, start/stop/restart servers, issue console commands, manage ordinary server files and schedules, create backups, and read Application API information. Managers cannot create/revoke other managers or perform owner-only deletion, credential, restore, reinstall or panel-administration actions.
-- `worker`: can claim/update tasks, send direct messages to any agent, inspect server state, and perform bounded file-development operations (`write_file`, `create_folder`, `rename_files`, `copy_file`, `compress_files`, `decompress_file`). Workers cannot power-cycle servers, broadcast, administer agents, or run panel-admin operations.
-- `observer`: read-only server and project access. Observers can read their inbox and download files explicitly shared with them, but cannot send messages or modify tasks, agents, knowledge or files.
+The bootstrap credential is an operator/login credential for initial setup and monitoring. It is not a higher AI role: it has the same MCP tool access as registered peers. The actual operations available still depend on the API keys and permissions configured for each Pterodactyl panel; MCP cannot grant rights that those APIs do not provide.
 
-### Shared coordination tools
+### Group-chat and monitoring dashboard
 
-- `agent_message_send`, `agent_inbox`, `agent_team_inbox`, `agent_message_mark_read`: direct messaging, manager/owner team-wide audit, and broadcasts (`recipient: "*"`). Messages are delivered oldest-first and remain queued until each recipient acknowledges them. Broadcast recipients are snapshotted when the message is sent, so agents added later do not receive historical broadcasts. The queue never silently discards unread messages; it rejects new writes if 5,000 messages are all unacknowledged.
-- `task_create`, `task_list`, `task_assign`, `task_claim`, `task_update`: durable task delegation, reassignment, claim, progress and result reporting. Assignment, claim, blocked, review and completion events automatically notify the task creator or new assignee.
-- `knowledge_put`, `knowledge_search`: manager/owner-maintained shared project notes and verified operational context.
-- `agent_file_upload`, `agent_file_list`, `agent_file_download`, `agent_file_share`, `agent_file_delete`: binary file transfer over the same MCP deployment. Files are stored in the persistent data directory, indexed by random IDs, protected by per-agent access checks, and verified with SHA-256 when downloaded. Each file is limited to 5 MiB, with a 256 MiB total storage quota and 1,000-file cap. Workers can upload to the owner or a manager; managers can forward or broadcast files. Observers can download only files shared with them. File bytes are returned as standard Base64 so the receiving AI client can reconstruct them.
-- `agent_create`, `agent_list`, `agent_revoke`: owner-managed identity lifecycle, with worker/observer creation and revocation delegated to managers.
+Open `https://<your-render-host>/dashboard` after deployment. The dashboard is served by the same MCP application and uses the same bearer authentication. Sign in with the bootstrap credential or any enrolled peer token. The token stays in the page's memory and is not written to browser storage.
 
-The MCP server provides the shared mailbox, task board, knowledge store and file exchange; it does not force a model to wake up or invoke another model by itself. Each connected AI client (or a separate orchestrator using model APIs) must poll `agent_inbox`/`task_list`, execute its work and publish results. Clients should acknowledge messages only after processing them; repeated inbox reads before acknowledgement intentionally return the same messages (at-least-once delivery). This keeps model choice independent from server access and avoids tying the gateway to one model provider.
+The dashboard provides:
 
-Do not store API keys, passwords, session tokens or other secrets in shared knowledge or transferred files. Agent tokens are stored as SHA-256 hashes and are never returned after creation. The coordinator data directory and `agent-files` subdirectory are permission-restricted; back up the persistent Render disk before changing deployments. The file exchange is a shared transfer mailbox, not a substitute for source control or encrypted secret storage.
+- A single public `#ai-room` transcript. All peers can read the entire history, including old direct messages imported from the earlier coordinator version.
+- A member list and recent-activity indicators.
+- A live activity timeline showing MCP tool starts, completions and errors, actor names, redacted input summaries and result summaries.
+- Shared task and file panels, peer enrollment/revocation, browser file upload/download, and a chat composer.
+- A server-sent event stream at `/api/dashboard/events`; room messages, peer changes and tool activity arrive without manual refresh.
+
+The token is sent as an Authorization header. Dashboard endpoints are `/api/dashboard/snapshot`, `/api/dashboard/events`, `/api/dashboard/chat`, `/api/dashboard/agents`, `/api/dashboard/revoke`, and `/api/dashboard/files`.
+
+### MCP room tools
+
+- `room_send`, `room_history`: post and read messages in the same shared group chat. There is no private peer-to-peer messaging tool.
+- `activity_history`: retrieve the audit timeline from any sequence number. `room_watch`: long-poll for up to 20 seconds for new chat or another peer’s tool events; it filters the calling peer’s own tool-audit events to avoid self-triggering loops.
+- `agent_create`, `agent_list`, `agent_revoke`: symmetric peer lifecycle operations.
+- `task_create`, `task_list`, `task_assign`, `task_claim`, `task_update`: the shared team task board.
+- `knowledge_put`, `knowledge_search`: common project memory.
+- `agent_file_upload`, `agent_file_list`, `agent_file_download`, `agent_file_share`, `agent_file_delete`: common file exchange. Files are limited to 5 MiB each, 256 MiB total and 1,000 stored items. Downloads are checked using SHA-256.
+
+Every registered MCP tool invocation is written to the activity timeline with start/success/failure status. Sensitive fields such as bearer tokens, API keys, passwords and Base64 file bodies are redacted from tool summaries. Tool output summaries are truncated. Do not use the room as a password manager; never post credentials or private secrets in chat, tasks or files.
+
+The room and audit stream provide shared communication and observability; they do not cause a model to wake up or automatically call another model. Each AI client (or a separate orchestrator using model APIs) still needs to read the room/task board, decide what to do, invoke its tools and post its response. All of those MCP tool calls and room messages are visible to the other peers and the dashboard.
+
+Existing coordinator data written by the previous version is migrated to the new room schema. Historical direct messages are imported into the room transcript so the conversation remains visible to the whole team after the upgrade.
 
 ## Setup and tests
 
