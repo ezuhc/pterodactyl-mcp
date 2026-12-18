@@ -77,6 +77,8 @@ test("persistent file exchange enforces routing, role permissions, and end-to-en
     await coordinator.markRead(team.observer.id, observerBroadcast.id);
     const lateWorker = await coordinator.createAgent({ name: "Late Joiner", role: "worker" });
     assert.equal((await coordinator.inbox(lateWorker.agent.id)).some((message) => message.body.includes(broadcast.id)), false);
+    assert.equal((await coordinator.listFiles(lateWorker.agent)).some((file) => file.id === broadcast.id), false);
+    await assert.rejects(() => coordinator.downloadFile(lateWorker.agent, broadcast.id), /access denied/);
 
     const tampered = await coordinator.uploadFile(team.manager, { filename: "tamper.bin", base64: Buffer.from("original").toString("base64"), recipient: team.workerB.id });
     await writeFile(join(dir, "agent-files", `${tampered.id}.bin`), Buffer.from("modified"));
@@ -90,6 +92,8 @@ test("persistent file exchange enforces routing, role permissions, and end-to-en
 
     await restart.deleteFile(team.manager, uploaded.id);
     await assert.rejects(() => restart.downloadFile(team.workerB, uploaded.id), /not found or access denied/);
+    await restart.revokeAgent(team.workerB.id, team.manager);
+    assert.equal((await restart.listFiles(team.workerB)).length, 0);
   });
 });
 

@@ -8,7 +8,7 @@ const READ_ONLY_TOOLS = new Set([
   "list_servers", "get_server", "get_resource_usage", "get_server_activity",
   "list_files", "read_file", "list_databases", "list_schedules", "get_schedule",
   "list_network_allocations", "list_subusers", "list_backups", "get_backup",
-  "get_backup_download_url", "list_startup_variables", "get_account",
+  "get_account",
   "websocket_read", "websocket_list", "websocket_status",
   "admin_list_users", "admin_get_user", "admin_list_nodes", "admin_get_node",
   "admin_list_allocations", "admin_list_locations",

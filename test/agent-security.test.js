@@ -9,6 +9,8 @@ test("explicit role allowlists give managers control without silently granting n
   assert.equal(isToolAllowed("create_backup", "manager"), true);
   assert.equal(isToolAllowed("admin_get_server", "manager"), true);
   assert.equal(isToolAllowed("admin_get_node_config", "manager"), false);
+  assert.equal(isToolAllowed("get_backup_download_url", "manager"), false);
+  assert.equal(isToolAllowed("list_startup_variables", "manager"), false);
   assert.equal(isToolAllowed("admin_delete_server", "manager"), false);
   assert.equal(isToolAllowed("delete_files", "manager"), false);
   assert.equal(isToolAllowed("delete_database", "manager"), false);

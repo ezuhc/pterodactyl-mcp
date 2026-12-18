@@ -133,7 +133,7 @@ export class AgentCoordinator {
     if (recipient !== "*" && !this.agentExists(recipient)) throw new Error("Unknown message or file recipient.");
   }
   private canReadFile(agent: AgentIdentity, file: SharedFile) {
-    return agent.role === "owner" || agent.role === "manager" || file.uploadedBy === agent.id || file.sharedWith.includes("*") || file.sharedWith.includes(agent.id);
+    return agent.role === "owner" || agent.role === "manager" || file.uploadedBy === agent.id || file.sharedWith.includes(agent.id);
   }
   private validateFileRecipient(agent: AgentIdentity, recipient: string) {
     this.validateRecipient(recipient);
@@ -190,6 +190,7 @@ export class AgentCoordinator {
         if (message.to === agentId && !message.readBy.includes(agentId)) message.readBy.push(agentId);
         if (message.audience) message.audience = message.audience.filter((recipient) => recipient !== agentId);
       }
+      for (const file of this.store.files) file.sharedWith = file.sharedWith.filter((recipient) => recipient !== agentId);
       return { success: true, revoked_agent_id: agentId };
     });
   }
@@ -340,16 +341,22 @@ export class AgentCoordinator {
     this.validateFileRecipient(agent, input.recipient);
     await mkdir(this.filesDirectory, { recursive: true, mode: 0o700 });
     await writeFile(blobPath, bytes, { mode: 0o600, flag: "wx" });
-    const file: SharedFile = { id, filename, contentType, sizeBytes: bytes.length, sha256, uploadedBy: agent.id, uploadedAt: new Date().toISOString(), sharedWith: [input.recipient] };
+    const uploadedAt = new Date().toISOString();
+    let file!: SharedFile;
     try {
       await this.mutate(() => {
         this.validateFileRecipient(agent, input.recipient);
         if (this.store.files.length >= MAX_FILES) throw new Error("File exchange storage reached its 1,000-file limit. Ask the owner to remove old files.");
         const storedBytes = this.store.files.reduce((total, item) => total + item.sizeBytes, 0);
         if (storedBytes + bytes.length > MAX_TOTAL_FILE_BYTES) throw new Error("File exchange storage reached its 256 MiB quota. Ask the owner or a manager to remove old files.");
+        // A broadcast is a recipient snapshot, not a permanent wildcard. New
+        // agents must be explicitly shared the old file by a manager/owner.
+        const recipients = input.recipient === "*"
+          ? this.store.agents.filter((item) => item.id !== agent.id).map((item) => item.id)
+          : [input.recipient];
+        file = { id, filename, contentType, sizeBytes: bytes.length, sha256, uploadedBy: agent.id, uploadedAt, sharedWith: recipients };
         this.store.files.push(file);
-        const messageTo = input.recipient;
-        this.addMessage(agent.id, messageTo, `File shared: ${filename}`, `A file was shared with you.\nFile ID: ${id}\nFilename: ${filename}\nSize: ${bytes.length} bytes\nSHA-256: ${sha256}`);
+        this.addMessage(agent.id, input.recipient, `File shared: ${filename}`, `A file was shared with you.\nFile ID: ${id}\nFilename: ${filename}\nSize: ${bytes.length} bytes\nSHA-256: ${sha256}`);
       });
     } catch (error) {
       await rm(blobPath, { force: true }).catch(() => undefined);
@@ -380,8 +387,12 @@ export class AgentCoordinator {
       if (recipient === "owner") throw new Error("The owner already has administrative access to all files.");
       const file = this.store.files.find((item) => item.id === fileId);
       if (!file) throw new Error("File not found.");
-      if (recipient === "*") file.sharedWith = ["*"];
-      else if (!file.sharedWith.includes("*")) file.sharedWith = [...new Set([...file.sharedWith, recipient])];
+      if (recipient === "*") {
+        const recipients = this.store.agents.filter((item) => item.id !== agent.id).map((item) => item.id);
+        file.sharedWith = [...new Set([...file.sharedWith, ...recipients])];
+      } else {
+        file.sharedWith = [...new Set([...file.sharedWith, recipient])];
+      }
       this.addMessage(agent.id, recipient, `File shared: ${file.filename}`, `A file was shared with you.\nFile ID: ${file.id}\nFilename: ${file.filename}\nSize: ${file.sizeBytes} bytes\nSHA-256: ${file.sha256}`);
       return { success: true, file_id: file.id, shared_with: file.sharedWith };
     });
