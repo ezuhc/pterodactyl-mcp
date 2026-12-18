@@ -28,4 +28,3 @@ databases:
     databaseName: ezuhc_command_center
     plan: free
     region: singapore
-    version: 18
