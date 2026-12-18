@@ -1,18 +1,57 @@
 import type { AgentCoordinator } from "./agent-coordinator.js";
 import { currentAgent } from "./agent-context.js";
 
-const READ_PREFIXES = ["list_", "get_", "read_", "pterodactyl_"];
-const READ_EXACT = new Set(["websocket_read", "websocket_status", "websocket_list"]);
-const WORKER_WRITES = new Set(["write_file", "create_folder", "rename_files", "copy_file", "compress_files", "decompress_file"]);
-const MANAGER_DENY = new Set(["delete_files", "delete_backup", "delete_database", "delete_schedule", "delete_schedule_task", "delete_subuser", "delete_api_key", "delete_server", "admin_create_user", "admin_update_user", "admin_delete_user", "admin_create_node", "admin_update_node", "admin_delete_node", "admin_create_allocation", "admin_delete_allocation", "admin_create_location", "admin_update_location", "admin_delete_location", "admin_create_server", "admin_delete_server", "admin_suspend_server", "admin_unsuspend_server", "admin_reinstall_server"]);
+// Explicit allowlists are deliberate: a new MCP tool is denied to non-owners
+// until its risk and role access have been reviewed.
+const READ_ONLY_TOOLS = new Set([
+  "pterodactyl_list_panels", "pterodactyl_search_servers",
+  "list_servers", "get_server", "get_resource_usage", "get_server_activity",
+  "list_files", "read_file", "list_databases", "list_schedules", "get_schedule",
+  "list_network_allocations", "list_subusers", "list_backups", "get_backup",
+  "get_backup_download_url", "list_startup_variables", "get_account",
+  "websocket_read", "websocket_list", "websocket_status",
+  "admin_list_users", "admin_get_user", "admin_list_nodes", "admin_get_node",
+  "admin_list_allocations", "admin_list_locations",
+  "admin_get_location", "admin_list_servers", "admin_get_server",
+  "admin_list_server_databases", "admin_list_nests", "admin_get_nest",
+  "admin_list_eggs", "admin_get_egg",
+]);
 
-function allowed(name: string, role: string): boolean {
+const COORDINATOR_TOOLS = new Set([
+  "agent_create", "agent_list", "agent_revoke", "agent_message_send", "agent_inbox",
+  "agent_team_inbox", "agent_message_mark_read", "task_create", "task_list",
+  "task_assign", "task_claim", "task_update", "knowledge_put", "knowledge_search",
+  "agent_file_upload", "agent_file_list", "agent_file_download",
+  "agent_file_share", "agent_file_delete",
+]);
+
+const WORKER_WRITE_TOOLS = new Set([
+  "write_file", "create_folder", "rename_files", "copy_file",
+  "compress_files", "decompress_file",
+]);
+
+// Managers are trusted operational leads. They can run the server, issue
+// console commands, edit ordinary server files/configuration, manage schedules,
+// and create backups. High-impact deletion, credential, restore, reinstall,
+// panel-administration and remote-download operations remain owner-only.
+const MANAGER_WRITE_TOOLS = new Set([
+  "server_power", "server_command", "write_file", "create_folder", "rename_files",
+  "copy_file", "compress_files", "decompress_file",
+  "create_backup", "toggle_backup_lock", "create_schedule", "update_schedule",
+  "execute_schedule", "create_schedule_task", "update_subuser",
+  "set_primary_allocation", "create_subuser", "update_startup_variable", "rename_server",
+  "websocket_connect", "websocket_disconnect", "websocket_send",
+  "websocket_clear_history",
+]);
+
+export function isToolAllowed(name: string, role: string): boolean {
   if (role === "owner") return true;
-  if (name.startsWith("agent_") || name.startsWith("task_") || name.startsWith("knowledge_")) return true;
-  const readOnly = READ_EXACT.has(name) || READ_PREFIXES.some((prefix) => name.startsWith(prefix)) || (name.startsWith("admin_list_") || name.startsWith("admin_get_"));
-  if (role === "observer") return readOnly;
-  if (role === "worker") return readOnly || WORKER_WRITES.has(name);
-  if (role === "manager") return !MANAGER_DENY.has(name) && !name.startsWith("admin_") || name.startsWith("admin_list_") || name.startsWith("admin_get_");
+  // Coordinator tools enforce their own per-operation role and ownership rules.
+  if (COORDINATOR_TOOLS.has(name)) return true;
+  if (READ_ONLY_TOOLS.has(name)) return true;
+  if (role === "observer") return false;
+  if (role === "worker") return WORKER_WRITE_TOOLS.has(name);
+  if (role === "manager") return MANAGER_WRITE_TOOLS.has(name);
   return false;
 }
 
@@ -29,7 +68,9 @@ export function withAgentAuthorization(server: any, coordinator: AgentCoordinato
           args[3] = async (input: unknown, ...rest: unknown[]) => {
             const agent = currentAgent();
             if (!agent) throw new Error("MCP authentication is required.");
-            if (!allowed(name, agent.role)) throw new Error(`Agent '${agent.name}' (${agent.role}) is not permitted to execute '${name}'.`);
+            if (!isToolAllowed(name, agent.role)) {
+              throw new Error(`Agent '${agent.name}' (${agent.role}) is not permitted to execute '${name}'.`);
+            }
             return handler(input, ...rest);
           };
         }

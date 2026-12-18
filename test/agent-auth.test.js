@@ -77,6 +77,44 @@ test("bearer-authenticated agents share tasks and messages while worker permissi
     const forbiddenEnrollment = await post(app.base, 10, "tools/call", { name: "agent_create", arguments: { name: "Extra", role: "worker" } }, token);
     assert.equal(forbiddenEnrollment.result.isError, true);
 
+    const managerCreated = await post(app.base, 13, "tools/call", { name: "agent_create", arguments: { name: "Master AI", role: "manager" } }, "owner-test-secret-0123456789abcdef0123456789");
+    assert.equal(managerCreated.result.isError, undefined);
+    const managerPayload = JSON.parse(managerCreated.result.content[0].text);
+    const manager = managerPayload.agent; const managerToken = managerPayload.token;
+    const managerWorkerCreated = await post(app.base, 14, "tools/call", { name: "agent_create", arguments: { name: "Manager's Worker", role: "worker" } }, managerToken);
+    assert.equal(managerWorkerCreated.result.isError, undefined);
+    const managerWorker = JSON.parse(managerWorkerCreated.result.content[0].text);
+    const managerCannotCreateManager = await post(app.base, 15, "tools/call", { name: "agent_create", arguments: { name: "Peer Manager", role: "manager" } }, managerToken);
+    assert.equal(managerCannotCreateManager.result.isError, true);
+    const managerCannotRevokePeer = await post(app.base, 16, "tools/call", { name: "agent_revoke", arguments: { agent_id: manager.id } }, managerToken);
+    assert.equal(managerCannotRevokePeer.result.isError, true);
+    const managerCanRevokeWorker = await post(app.base, 17, "tools/call", { name: "agent_revoke", arguments: { agent_id: managerWorker.agent.id } }, managerToken);
+    assert.equal(managerCanRevokeWorker.result.isError, undefined);
+    assert.equal((await post(app.base, 18, "tools/list", {}, managerWorker.token)).status, 401);
+
+    const managerInbox = await post(app.base, 19, "tools/call", { name: "agent_team_inbox", arguments: { limit: 20 } }, managerToken);
+    assert.equal(managerInbox.result.isError, undefined);
+    const workerDirectMessage = await post(app.base, 20, "tools/call", { name: "agent_message_send", arguments: { recipient: manager.id, subject: "Progress", body: "Worker can message its manager." } }, token);
+    assert.equal(workerDirectMessage.result.isError, undefined);
+    const workerBroadcast = await post(app.base, 21, "tools/call", { name: "agent_message_send", arguments: { recipient: "*", subject: "No", body: "Workers cannot broadcast." } }, token);
+    assert.equal(workerBroadcast.result.isError, true);
+
+    // Exercise the actual HTTP upload route with a payload far above Express's default 100 KB limit.
+    const largeBytes = Buffer.alloc(256 * 1024, 0x5a);
+    const uploadResult = await post(app.base, 22, "tools/call", { name: "agent_file_upload", arguments: {
+      filename: "integration-artifact.bin", content_type: "application/octet-stream",
+      base64: largeBytes.toString("base64"), recipient: worker.id,
+    } }, managerToken);
+    assert.equal(uploadResult.result.isError, undefined);
+    const sharedFile = JSON.parse(uploadResult.result.content[0].text);
+    assert.equal(sharedFile.sizeBytes, largeBytes.length);
+    const downloadResult = await post(app.base, 23, "tools/call", { name: "agent_file_download", arguments: { file_id: sharedFile.id } }, token);
+    assert.equal(downloadResult.result.isError, undefined);
+    const downloadedFile = JSON.parse(downloadResult.result.content[0].text);
+    assert.deepEqual(Buffer.from(downloadedFile.base64, "base64"), largeBytes);
+    const managerDelete = await post(app.base, 24, "tools/call", { name: "agent_file_delete", arguments: { file_id: sharedFile.id } }, managerToken);
+    assert.equal(managerDelete.result.isError, undefined);
+
     const revoked = await post(app.base, 11, "tools/call", { name: "agent_revoke", arguments: { agent_id: worker.id } }, "owner-test-secret-0123456789abcdef0123456789");
     assert.equal(revoked.result.isError, undefined);
     assert.equal((await post(app.base, 12, "tools/list", {}, token)).status, 401);

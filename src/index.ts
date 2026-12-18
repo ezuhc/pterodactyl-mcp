@@ -58,7 +58,7 @@ async function startStdio() {
 
 function startHttp() {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: "8mb" }));
 
   app.post("/mcp", async (req: Request, res: Response) => {
     try {

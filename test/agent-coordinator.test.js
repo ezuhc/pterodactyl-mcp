@@ -23,7 +23,10 @@ test("agent coordinator persists identities, private messages, tasks and shared 
 
     const restarted = new AgentCoordinator();
     assert.equal((await restarted.authenticate(worker.token))?.id, worker.agent.id);
-    assert.equal((await restarted.inbox(worker.agent.id)).length, 1);
+    const workerInbox = await restarted.inbox(worker.agent.id);
+    assert.equal(workerInbox.length, 2);
+    assert.ok(workerInbox.some((message) => message.subject === "Compile task"));
+    assert.ok(workerInbox.some((message) => message.subject.startsWith("Task assigned:")));
     const claimed = await restarted.claimTask(worker.agent.id, task.id);
     assert.equal(claimed.status, "claimed");
     await restarted.updateTask(worker.agent, task.id, "review", "Build completed; manager review requested.");
@@ -32,7 +35,7 @@ test("agent coordinator persists identities, private messages, tasks and shared 
     const bulk = await Promise.all(Array.from({ length: 40 }, (_, i) => restarted.createTask({ title: `Parallel task ${i}`, description: "Concurrency check", createdBy: manager.agent.id })));
     assert.equal(new Set(bulk.map((item) => item.id)).size, 40);
     assert.equal((await restarted.listTasks()).length, 41);
-    await restarted.revokeAgent(worker.agent.id);
+    await restarted.revokeAgent(worker.agent.id, { id: "owner", name: "Owner", role: "owner" });
     assert.equal(await restarted.authenticate(worker.token), undefined);
   } finally {
     if (oldDir === undefined) delete process.env.COORDINATOR_DATA_DIR; else process.env.COORDINATOR_DATA_DIR = oldDir;
