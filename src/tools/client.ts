@@ -11,7 +11,7 @@ export function registerClientTools(
 
   server.tool(
     "list_servers",
-    "List game servers on the selected panel. For cross-host discovery, call pterodactyl_search_servers first and keep its panel_id and server_id paired.",
+    "List game servers accessible to the authenticated user",
     { page: z.number().optional(), per_page: z.number().optional() },
     async (params) => {
       try {

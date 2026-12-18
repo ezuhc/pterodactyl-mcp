@@ -2,18 +2,12 @@
 
 import "dotenv/config";
 import express, { Request, Response } from "express";
-import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { PanelRegistry } from "./lib/multi-panel.js";
-import { hasAccess, type AccessScope } from "./lib/access-scope.js";
-import { AgentCoordinator } from "./lib/agent-coordinator.js";
-import { runWithAgent } from "./lib/agent-context.js";
-import { withAgentAuthorization } from "./lib/agent-authorization.js";
-import { registerTools } from "./tools/index.js";
-import { registerAgentTools } from "./tools/agents.js";
-import { authenticateCommandCenterToken, commandCenterHealth, commandCenterRouter, initializeCommandCenter, isCommandCenterConfigured, recordToolActivity, registerCommandCenterTools } from "./command-center.js";
+import { PterodactylClient } from "./lib/pterodactyl.js";
+import { WebSocketManager } from "./lib/websocket.js";
+import { registerTools, type ToolClients } from "./tools/index.js";
 
 const transportMode = process.argv.includes("--stdio") ? "stdio" : "http";
 
@@ -23,280 +17,62 @@ function getPort(): number {
   return parseInt(process.env.PORT ?? "3000", 10);
 }
 
-const coordinator = new AgentCoordinator();
+function buildClients(url?: string, appKey?: string, clientKey?: string): ToolClients {
+  const clients: ToolClients = {};
+  if (!url) return clients;
+  if (appKey) clients.admin = new PterodactylClient({ baseUrl: url, apiKey: appKey });
+  if (clientKey) {
+    clients.client = new PterodactylClient({ baseUrl: url, apiKey: clientKey });
+    clients.wsManager = new WebSocketManager(clients.client.client, url.replace(/\/+$/, ""));
+  }
+  return clients;
+}
 
-let registry: PanelRegistry;
-try {
-  registry = PanelRegistry.fromEnvironment();
-} catch (error) {
-  console.error("Invalid Pterodactyl panel configuration:", error instanceof Error ? error.message : "Unknown configuration error");
+// Host 1 is required and keeps the original Render environment variable names.
+const host1Url = process.env.PTERODACTYL_URL;
+const host1Clients = buildClients(
+  host1Url,
+  process.env.PTERODACTYL_APP_KEY,
+  process.env.PTERODACTYL_CLIENT_KEY,
+);
+if (!host1Url || (!host1Clients.admin && !host1Clients.client)) {
+  console.error("Missing Host 1 PTERODACTYL_URL or API key.");
   process.exit(1);
 }
 
-console.error(`Configured ${registry.panelCount} Pterodactyl hosting panel(s): ${registry.panelIds.join(", ")}`);
-for (const panel of registry.listSafe()) {
-  console.error(`Panel "${panel.id}": admin=${panel.admin_api_enabled}, client=${panel.client_api_enabled}, websocket=${panel.websocket_enabled}`);
+// Host 2 is optional and isolated behind /mcp2.
+const host2Url = process.env.PTERODACTYL_URL_2;
+const host2Clients = buildClients(
+  host2Url,
+  process.env.PTERODACTYL_APP_KEY_2,
+  process.env.PTERODACTYL_CLIENT_KEY_2,
+);
+const hasHost2 = Boolean(host2Url && (host2Clients.admin || host2Clients.client));
+if (host2Url && !hasHost2) {
+  console.warn("Host 2 URL is set but no Host 2 API key is configured; /mcp2 is disabled.");
 }
 
-function createServer(accessScope: AccessScope): McpServer {
-  const server = new McpServer({ name: "pterodactyl-mcp", version: "0.4.0" });
-
-  // In the integrated deployment, the original Pterodactyl bridge is registered
-  // directly. Command Centre authorization/auditing wraps only its own tools,
-  // so project permissions and audit persistence cannot become a dependency
-  // of a Pterodactyl API call.
-  if (hasAccess(accessScope, "pterodactyl")) registerTools(server, registry);
-
-  if (isCommandCenterConfigured()) {
-    if (hasAccess(accessScope, "command_center")) {
-      const commandCenterServer = withAgentAuthorization(server, coordinator, recordToolActivity);
-      registerCommandCenterTools(commandCenterServer);
-    }
-  } else if (coordinator.enabled && hasAccess(accessScope, "command_center")) {
-    // Preserve the legacy coordinator tools on installations that have not
-    // configured the PostgreSQL-backed Command Centre.
-    const legacyServer = withAgentAuthorization(server, coordinator, recordToolActivity);
-    registerAgentTools(legacyServer, coordinator);
-  }
+function createServer(clients: ToolClients, label: string): McpServer {
+  const server = new McpServer({ name: `pterodactyl-mcp-${label}`, version: "0.1.0" });
+  registerTools(server, clients);
   return server;
 }
 
-async function startStdio() {
-  await initializeCommandCenter();
-  const server = createServer(isCommandCenterConfigured() ? "pterodactyl" : coordinator.enabled ? "both" : "pterodactyl");
-  const transport = new StdioServerTransport();
-  if (coordinator.enabled) {
-    const token = process.env.MCP_AGENT_TOKEN ?? "";
-    const identity = await coordinator.authenticate(token);
-    if (!identity) throw new Error("MCP authentication failed: set a valid MCP_AGENT_TOKEN.");
-    await runWithAgent(identity, () => server.connect(transport));
-    return;
-  }
-  await server.connect(transport);
-}
-
-async function startHttp() {
-  const commandCenterReady = await initializeCommandCenter();
-  const app = express();
-  app.disable("x-powered-by");
-  app.use(express.json({ limit: "8mb" }));
-  app.use((_req, res, next) => {
-    res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("X-Frame-Options", "DENY");
-    res.setHeader("Referrer-Policy", "no-referrer");
-    res.setHeader("Cache-Control", "no-store");
-    next();
-  });
-  app.get("/", (_req, res) => res.redirect("/dashboard"));
-
-  async function dashboardIdentity(req: Request, res: Response) {
-    if (!coordinator.enabled) {
-      res.status(503).json({ error: "The monitoring room requires MCP_BOOTSTRAP_TOKEN to be configured." });
-      return undefined;
-    }
-    const authorization = req.header("authorization") ?? "";
-    const match = authorization.match(/^Bearer\s+(.+)$/i);
-    if (!match) {
-      res.status(401).json({ error: "Sign in with an AI peer or dashboard operator bearer token." });
-      return undefined;
-    }
-    const identity = await coordinator.authenticate(match[1].trim());
-    if (!identity) {
-      res.status(401).json({ error: "Invalid or revoked bearer token." });
-      return undefined;
-    }
-    return identity;
-  }
-
-  if (!commandCenterReady) {
-    app.get("/dashboard", (_req: Request, res: Response) => {
-      res.setHeader("Cache-Control", "no-store");
-      res.setHeader("X-Content-Type-Options", "nosniff");
-      res.setHeader("X-Frame-Options", "DENY");
-      res.setHeader("Referrer-Policy", "no-referrer");
-      res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
-      res.sendFile(join(process.cwd(), "public", "dashboard.html"));
-    });
-  }
-
-  app.get("/legacy-dashboard", (_req: Request, res: Response) => {
-    res.setHeader("Cache-Control", "no-store");
-    res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("X-Frame-Options", "DENY");
-    res.setHeader("Referrer-Policy", "no-referrer");
-    res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
-    res.sendFile(join(process.cwd(), "public", "dashboard.html"));
-  });
-
-  app.get("/api/dashboard/snapshot", async (req: Request, res: Response) => {
+function createStatelessHandler(clients: ToolClients, label: string) {
+  return async (req: Request, res: Response) => {
+    let server: McpServer | undefined;
+    let transport: StreamableHTTPServerTransport | undefined;
     try {
-      const identity = await dashboardIdentity(req, res);
-      if (!identity) return;
-      res.setHeader("Cache-Control", "no-store");
-      res.json({ ...(await coordinator.dashboardSnapshot()), currentAgent: identity });
-    } catch (error) {
-      res.status(500).json({ error: error instanceof Error ? error.message : "Dashboard snapshot failed." });
-    }
-  });
-
-  app.get("/api/dashboard/events", async (req: Request, res: Response) => {
-    let unsubscribe: (() => void) | undefined;
-    let heartbeat: NodeJS.Timeout | undefined;
-    try {
-      const identity = await dashboardIdentity(req, res);
-      if (!identity) return;
-      const rawAfter = Number(req.query.after ?? req.header("last-event-id") ?? 0);
-      const afterSeq = Number.isSafeInteger(rawAfter) && rawAfter > 0 ? rawAfter : 0;
-      res.status(200);
-      res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-      res.setHeader("Cache-Control", "no-cache, no-transform");
-      res.setHeader("Connection", "keep-alive");
-      res.setHeader("X-Accel-Buffering", "no");
-      res.flushHeaders();
-      const send = (event: { seq: number }) => {
-        if (!res.destroyed && !res.writableEnded) res.write(`id: ${event.seq}\nevent: activity\ndata: ${JSON.stringify(event)}\n\n`);
-      };
-      const subscription = await coordinator.subscribeEvents(send, afterSeq);
-      unsubscribe = subscription.unsubscribe;
-      if (subscription.resetRequired) res.write(`event: reset\ndata: ${JSON.stringify({ reason: "Event history retention window was exceeded; reload the snapshot." })}\n\n`);
-      for (const event of subscription.backlog) send(event);
-      res.write(`event: connected\ndata: ${JSON.stringify({ agent_id: identity.id, after_seq: afterSeq })}\n\n`);
-      const bearerToken = (req.header("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
-      heartbeat = setInterval(async () => {
-        if (res.destroyed || res.writableEnded) return;
-        try {
-          const stillValid = await coordinator.authenticate(bearerToken);
-          if (!stillValid) {
-            res.write(`event: auth_revoked\ndata: ${JSON.stringify({ error: "This peer token was revoked." })}\n\n`);
-            res.end();
-            return;
-          }
-          res.write(": heartbeat\n\n");
-        } catch {
-          res.end();
-        }
-      }, 20000);
+      server = createServer(clients, label);
+      transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
       res.on("close", () => {
-        if (heartbeat) clearInterval(heartbeat);
-        unsubscribe?.();
+        void transport?.close();
+        void server?.close();
       });
+      await server.connect(transport);
+      await transport.handleRequest(req, res, req.body);
     } catch (error) {
-      if (heartbeat) clearInterval(heartbeat);
-      unsubscribe?.();
-      if (!res.headersSent) res.status(500).json({ error: error instanceof Error ? error.message : "Event stream failed." });
-      else res.end();
-    }
-  });
-
-  app.post("/api/dashboard/chat", async (req: Request, res: Response) => {
-    try {
-      const identity = await dashboardIdentity(req, res);
-      if (!identity) return;
-      if (typeof req.body?.body !== "string") { res.status(400).json({ error: "A message body is required." }); return; }
-      res.json(await coordinator.postChat(identity, req.body.body));
-    } catch (error) {
-      res.status(400).json({ error: error instanceof Error ? error.message : "Could not post message." });
-    }
-  });
-
-  app.post("/api/dashboard/agents", async (req: Request, res: Response) => {
-    try {
-      const identity = await dashboardIdentity(req, res);
-      if (!identity) return;
-      if (typeof req.body?.name !== "string") { res.status(400).json({ error: "An agent name is required." }); return; }
-      res.json(await coordinator.createAgent({ name: req.body.name }));
-    } catch (error) {
-      res.status(400).json({ error: error instanceof Error ? error.message : "Could not create peer." });
-    }
-  });
-
-  app.post("/api/dashboard/revoke", async (req: Request, res: Response) => {
-    try {
-      const identity = await dashboardIdentity(req, res);
-      if (!identity) return;
-      if (typeof req.body?.agent_id !== "string") { res.status(400).json({ error: "An agent ID is required." }); return; }
-      res.json(await coordinator.revokeAgent(req.body.agent_id, identity));
-    } catch (error) {
-      res.status(400).json({ error: error instanceof Error ? error.message : "Could not revoke peer." });
-    }
-  });
-
-  app.post("/api/dashboard/files", async (req: Request, res: Response) => {
-    try {
-      const identity = await dashboardIdentity(req, res);
-      if (!identity) return;
-      if (typeof req.body?.filename !== "string" || typeof req.body?.base64 !== "string") {
-        res.status(400).json({ error: "Filename and Base64 file bytes are required." }); return;
-      }
-      const uploaded = await coordinator.uploadFile(identity, {
-        filename: req.body.filename,
-        contentType: typeof req.body.contentType === "string" ? req.body.contentType : undefined,
-        base64: req.body.base64,
-        recipient: "*",
-      });
-      await coordinator.recordActivity(identity, { type: "file_uploaded", summary: `${uploaded.filename} · ${uploaded.sizeBytes} bytes · SHA-256 ${uploaded.sha256}` });
-      res.json(uploaded);
-    } catch (error) {
-      res.status(400).json({ error: error instanceof Error ? error.message : "File upload failed." });
-    }
-  });
-
-  app.get("/api/dashboard/files/:id", async (req: Request, res: Response) => {
-    try {
-      const identity = await dashboardIdentity(req, res);
-      if (!identity) return;
-      const fileId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-      const file = await coordinator.downloadFile(identity, fileId);
-      await coordinator.recordActivity(identity, { type: "file_downloaded", summary: `${file.filename} · ${file.sizeBytes} bytes` });
-      const safeName = file.filename.replace(/[\"\r\n]/g, "_");
-      res.setHeader("Content-Type", file.contentType);
-      res.setHeader("Content-Length", String(file.sizeBytes));
-      res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
-      res.setHeader("X-Content-SHA256", file.sha256);
-      res.send(Buffer.from(file.base64, "base64"));
-    } catch (error) {
-      res.status(404).json({ error: error instanceof Error ? error.message : "File not found." });
-    }
-  });
-
-  if (commandCenterReady) app.use(commandCenterRouter);
-
-  app.post("/mcp", async (req: Request, res: Response) => {
-    try {
-      let identity;
-      let accessScope: AccessScope = commandCenterReady ? "pterodactyl" : coordinator.enabled ? "both" : "pterodactyl";
-      const authorization = req.header("authorization") ?? "";
-      const match = authorization.match(/^Bearer\s+(.+)$/i);
-      if (match) {
-        const token = match[1].trim();
-        const commandIdentity = await authenticateCommandCenterToken(token);
-        if (commandIdentity) {
-          identity = { id: commandIdentity.id, name: commandIdentity.name, role: commandIdentity.role === "owner" ? "owner" as const : "peer" as const };
-          accessScope = commandIdentity.accessScope;
-        } else if (coordinator.enabled) {
-          identity = await coordinator.authenticate(token);
-          // Legacy MCP credentials continue to manage Pterodactyl. They do not
-          // implicitly receive the new database-backed Command Centre tools.
-          accessScope = commandCenterReady ? "pterodactyl" : "both";
-        }
-        if (!identity) { res.status(401).json({ error: "Invalid MCP bearer token." }); return; }
-      } else if (commandCenterReady || coordinator.enabled) {
-        res.status(401).json({ error: "Bearer token required." }); return;
-      }
-      const handle = async () => {
-        const server = createServer(accessScope);
-        const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-        res.on("close", () => {
-          transport.close();
-          server.close();
-        });
-        await server.connect(transport);
-        await transport.handleRequest(req, res, req.body);
-      };
-      if (identity) await runWithAgent(identity, handle);
-      else await handle();
-    } catch (error) {
-      console.error("Error handling MCP request:", error);
+      console.error(`Error handling ${label} MCP request:`, error);
       if (!res.headersSent) {
         res.status(500).json({
           jsonrpc: "2.0",
@@ -305,23 +81,38 @@ async function startHttp() {
         });
       }
     }
-  });
+  };
+}
 
-  app.get("/health", async (_req: Request, res: Response) => {
-    try {
-      if (commandCenterReady) await commandCenterHealth();
-      res.json({ status: "ok", configured_panels: registry.panelCount });
-    } catch {
-      res.status(503).json({ status: "error", configured_panels: registry.panelCount });
-    }
+async function startStdio() {
+  const server = createServer(host1Clients, "host1");
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+}
+
+function startHttp() {
+  const app = express();
+  app.use(express.json());
+
+  app.post("/mcp", createStatelessHandler(host1Clients, "host1"));
+  if (hasHost2) {
+    app.post("/mcp2", createStatelessHandler(host2Clients, "host2"));
+  } else {
+    app.post("/mcp2", (_req: Request, res: Response) => {
+      res.status(503).json({ error: "Host 2 is not configured." });
+    });
+  }
+
+  // These booleans indicate configured credentials, not a live upstream API test.
+  app.get("/health", (_req: Request, res: Response) => {
+    res.json({ status: "ok", host1: true, host2: hasHost2 });
   });
 
   const port = getPort();
   app.listen(port, () => {
-    console.log(`Pterodactyl MCP + EzUHC Command Centre listening on http://localhost:${port}`);
-    console.log("Dashboard: /dashboard · shared MCP: /mcp");
+    console.log(`Pterodactyl MCP bridge listening on port ${port}; Host 1=/mcp; Host 2=${hasHost2 ? "/mcp2" : "disabled"}`);
   });
 }
 
-if (transportMode === "stdio") startStdio().catch((error) => { console.error("MCP startup failed:", error); process.exit(1); });
-else startHttp().catch((error) => { console.error("HTTP server startup failed:", error); process.exit(1); });
+if (transportMode === "stdio") startStdio();
+else startHttp();
