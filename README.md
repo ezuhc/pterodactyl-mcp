@@ -119,3 +119,11 @@ After deployment, open `https://pterodactyl-mcp.onrender.com/dashboard` and sign
 AI Connections support direct OpenAI, Anthropic, Google Gemini and DeepSeek APIs, plus multiple OpenAI-compatible routers. For a router, add a connection name, its public HTTPS API base URL (the API root ending in `/v1`), the model ID supplied by that router, and its API key. Example OpenRouter base URL: `https://openrouter.ai/api/v1`. For OmniRoute, use the public endpoint shown in that OmniRoute instance's Endpoints page. Do not append `/chat/completions`; the app appends it automatically. Keys are encrypted in PostgreSQL and are not displayed after saving.
 
 Project files are stored in PostgreSQL and currently limited to 5 MiB per file. The free Render PostgreSQL instance has a scheduled expiry; check its Render dashboard and arrange a paid upgrade or export/backup before the expiry date if the workspace must remain persistent.
+
+## Connecting AI clients to `/mcp`
+
+The endpoint is stateless Streamable HTTP: clients send `POST /mcp`; `GET`/`DELETE` return a JSON `405`.
+
+- **Header-capable clients** (Claude Code, Cursor, Cline, n8n, custom agents): send `Authorization: Bearer <peer token>`.
+- **Chat-app connectors** (ChatGPT, Claude.ai) cannot send custom headers. Set `MCP_ALLOW_URL_TOKEN=true` in Render and use `https://<your-render-host>/mcp/<peer token>` as the connector URL. The token is part of the URL, so treat the URL as a secret and revoke the peer if it leaks. This is off by default.
+- On Render's free plan the service sleeps after idle time; the first request can take about a minute, which some clients report as a connection error. Retry once, or ping `/health` on a schedule.

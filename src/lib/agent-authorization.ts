@@ -38,6 +38,14 @@ function outputSummary(value: unknown): string {
   return safeText(JSON.stringify(safeInput(value)) ?? "Completed").slice(0, 1000);
 }
 
+type ActivityActor = Parameters<AgentCoordinator["recordActivity"]>[0];
+type ActivityInput = Parameters<AgentCoordinator["recordActivity"]>[1];
+/** The file-backed coordinator audit log only exists in legacy mode; skip it when the PostgreSQL Command Centre is used. */
+async function recordLegacy(coordinator: AgentCoordinator, agent: ActivityActor, input: ActivityInput) {
+  if (!coordinator.enabled) return;
+  await coordinator.recordActivity(agent, input);
+}
+
 /**
  * Wrap all registered tools: peers have equal access, and every invocation is
  * written to the shared audit timeline for the room and monitoring dashboard.
@@ -58,7 +66,7 @@ export function withAgentAuthorization(server: any, coordinator: AgentCoordinato
             if (!isToolAllowed(name, agent.role)) throw new Error("This identity is not permitted to execute MCP tools.");
             const summary = JSON.stringify(safeInput(input));
             const startedAt = Date.now();
-            try { await coordinator.recordActivity(agent, { type: "tool_started", tool: name, status: "running", summary: summary?.slice(0, 1200) ?? "{}" }); } catch (auditError) { console.error("Could not record MCP tool start:", auditError); }
+            try { await recordLegacy(coordinator, agent, { type: "tool_started", tool: name, status: "running", summary: summary?.slice(0, 1200) ?? "{}" }); } catch (auditError) { console.error("Could not record MCP tool start:", auditError); }
             try { await onAudit?.(agent, { type: "tool_started", tool: name, status: "running", summary: summary?.slice(0, 1000) ?? "{}" }); } catch (auditError) { console.error("Could not write project tool start:", auditError); }
             let result: unknown;
             try {
@@ -66,7 +74,7 @@ export function withAgentAuthorization(server: any, coordinator: AgentCoordinato
             } catch (error) {
               const failureSummary = `${Date.now() - startedAt} ms · ${safeText(error instanceof Error ? error.message : "Tool failed")}`;
               try {
-                await coordinator.recordActivity(agent, { type: "tool_failed", tool: name, status: "error", summary: failureSummary });
+                await recordLegacy(coordinator, agent, { type: "tool_failed", tool: name, status: "error", summary: failureSummary });
                 await onAudit?.(agent, { type: "tool_failed", tool: name, status: "error", summary: failureSummary });
               } catch (auditError) {
                 console.error("Failed to persist MCP tool failure audit event:", auditError);
@@ -75,7 +83,7 @@ export function withAgentAuthorization(server: any, coordinator: AgentCoordinato
             }
             try {
               const successSummary = `${Date.now() - startedAt} ms · ${outputSummary(result)}`;
-              await coordinator.recordActivity(agent, { type: "tool_succeeded", tool: name, status: "success", summary: successSummary });
+              await recordLegacy(coordinator, agent, { type: "tool_succeeded", tool: name, status: "success", summary: successSummary });
               await onAudit?.(agent, { type: "tool_succeeded", tool: name, status: "success", summary: successSummary });
             } catch (auditError) {
               // The underlying tool already succeeded. Do not misreport it as a
