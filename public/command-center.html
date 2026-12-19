@@ -1,54 +1,411 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0b0e14"><title>EzUHC AI Command Centre</title>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#06090f"><title>EzUHC AI Command Centre</title>
 <style>
-:root{color-scheme:dark;--bg:#0b0e14;--panel:#121925;--panel2:#182232;--line:#29374b;--text:#e8edf5;--muted:#91a0b5;--blue:#78a9ff;--green:#56d7a6;--amber:#efbd69;--red:#ff8585;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif}*{box-sizing:border-box}body{margin:0;background:radial-gradient(900px 480px at 50% -200px,#20324e,transparent 70%),var(--bg);color:var(--text);min-height:100vh}button,input,textarea,select{font:inherit}button{cursor:pointer;color:inherit}button:disabled{opacity:.5;cursor:wait}.top{height:68px;display:flex;align-items:center;justify-content:space-between;padding:0 22px;border-bottom:1px solid var(--line);background:#0c111bdd;position:sticky;top:0;z-index:5;backdrop-filter:blur(14px)}.brand{display:flex;align-items:center;gap:11px;font-weight:800;letter-spacing:.05em}.mark{width:35px;height:35px;border-radius:11px;background:linear-gradient(140deg,#3b78d4,#8b6bd1);display:grid;place-items:center;font-size:20px}.brand small{display:block;color:var(--muted);font-size:9px;letter-spacing:.17em;margin-top:3px}.topright{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:11px}.wrap{max-width:1700px;margin:auto;padding:18px}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:11px;margin-bottom:12px}.stat,.panel{background:linear-gradient(150deg,#161e2b,#111722);border:1px solid var(--line);border-radius:13px}.stat{padding:13px 16px}.stat label{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.1em}.stat strong{display:block;font-size:22px;margin-top:4px}.layout{display:grid;grid-template-columns:260px minmax(360px,1fr) 320px;gap:12px;align-items:start}.panel{overflow:hidden;min-width:0}.head{padding:13px 15px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:8px}.head b{font-size:12px;letter-spacing:.04em}.body{padding:13px}.small{font-size:10px;color:var(--muted);line-height:1.5}.btn{border:1px solid #35465d;background:#1a2637;border-radius:8px;padding:8px 10px;font-size:11px;font-weight:700}.btn:hover{border-color:#5d83b5}.btn.primary{background:#315f9d;border-color:#4c79b7}.btn.flat{background:transparent}.field{display:flex;flex-direction:column;gap:5px;margin:9px 0}.field label{font-size:10px;color:var(--muted)}input,textarea,select{width:100%;padding:9px 10px;border-radius:8px;border:1px solid #34445a;background:#0d1420;color:var(--text);outline:none;font-size:11px}input:focus,textarea:focus,select:focus{border-color:#6596d5}textarea{resize:vertical;min-height:85px;line-height:1.5}.providers,.agents,.tasks,.reports,.activity{display:flex;flex-direction:column;gap:8px}.provider,.agent,.task,.report,.event{background:#182231;border:1px solid #2a3a50;border-radius:9px;padding:9px}.provider,.agent{display:flex;justify-content:space-between;align-items:center;gap:8px}.provider b,.agent b,.task b,.report b{font-size:11px}.status{font-size:9px;color:var(--amber)}.status.on{color:var(--green)}.chatpanel{min-height:680px;display:flex;flex-direction:column}.roomhead{padding:13px 15px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:10px}.roomtitle{font-size:14px;font-weight:800}.roomtitle small{display:block;color:var(--muted);font-size:10px;font-weight:400;margin-top:3px}.messages{padding:15px;display:flex;flex-direction:column;gap:10px;min-height:420px;max-height:620px;overflow:auto;flex:1}.message{max-width:94%;align-self:flex-start;border:1px solid #2b3a50;background:#1a2535;border-radius:4px 12px 12px 12px;padding:9px 11px}.message.user{align-self:flex-end;background:#1b3453;border-color:#355b84;border-radius:12px 4px 12px 12px}.message.review{border-color:#7960a9}.message.final_report{border-color:#438b77}.meta{display:flex;gap:9px;color:#c8d8ef;font-size:10px;font-weight:750;margin-bottom:5px}.meta span{color:var(--muted);font-weight:400}.msgbody{font-size:11px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}.composer{padding:12px 14px;border-top:1px solid var(--line);background:#111824}.controls{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}.composebottom{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px}.busy{color:var(--amber);font-size:10px;min-height:15px}.rightcol{display:flex;flex-direction:column;gap:12px}.event{border-left:2px solid #5078a7}.event b{font-size:10px}.event p{font-size:10px;color:var(--muted);margin:5px 0 0;line-height:1.45;overflow-wrap:anywhere}.task small,.report small{display:block;font-size:9px;color:var(--muted);margin-top:5px}.task .row{display:flex;justify-content:space-between;gap:8px;align-items:center}.pill{border-radius:20px;background:#25374f;color:#b7d1f5;padding:3px 6px;font-size:9px}.report{cursor:pointer}.report:hover{border-color:#5a7497}.empty{padding:16px 8px;text-align:center;color:var(--muted);font-size:10px}.toolbar{display:flex;gap:6px;align-items:center}.modal{position:fixed;inset:0;display:none;place-items:center;background:#05080ddf;z-index:15;padding:18px}.dialog{width:min(490px,100%);padding:19px;border:1px solid #3a4d68;border-radius:14px;background:#151e2d}.dialog h3{font-size:15px;margin:0 0 8px}.token{padding:10px;background:#0a111b;border-radius:8px;word-break:break-all;font-size:11px;color:#c2dcff;margin:10px 0}.login{position:fixed;inset:0;display:grid;place-items:center;background:#080c13;z-index:30;padding:18px}.loginbox{width:min(430px,100%);border:1px solid #35455d;border-radius:16px;padding:24px;background:#151e2d}.loginbox h1{font-size:19px;margin:12px 0 6px}.loginbox p{font-size:11px;color:var(--muted);line-height:1.6}.loginbox button{width:100%;margin-top:8px}.mcpurl{font-size:10px;color:#b9d2f4;word-break:break-all;background:#0b111a;border:1px dashed #3c526f;padding:8px;border-radius:8px}.note{border:1px solid #584a2e;background:#282216;color:#d9c08f;border-radius:8px;padding:9px;font-size:10px;line-height:1.5;margin-top:9px}
-@media(max-width:1200px){.layout{grid-template-columns:230px 1fr}.rightcol{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr}.chatpanel{min-height:630px}}@media(max-width:760px){.top{padding:0 12px}.topright .small{display:none}.wrap{padding:10px}.stats{grid-template-columns:repeat(2,1fr);gap:7px}.stat{padding:10px}.stat strong{font-size:18px}.layout{grid-template-columns:1fr}.chatpanel{order:1;min-height:660px}.leftcol{order:2}.rightcol{order:3;grid-column:auto;display:flex}.messages{max-height:520px}.controls{grid-template-columns:1fr 1fr}}
- #providerRouterNameField[hidden],#providerRouterBaseField[hidden]{display:none!important}
+/* ───────── Tokens ───────── */
+:root{
+  color-scheme:dark;
+  --bg:#06090f; --surface:#0d131d; --surface-2:#121a27; --surface-3:#172131;
+  --line:#1b2638; --line-2:#26354d;
+  --text:#e7edf7; --muted:#8a9bb4; --dim:#5d6e89;
+  --green:#4ade80; --blue:#60a5fa; --violet:#a78bfa; --amber:#fbbf24; --red:#f87171;
+  --radius:14px; --radius-sm:9px;
+  --shadow:0 1px 0 #ffffff08 inset,0 12px 32px -14px #000c;
+  --font:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-family:var(--font);
+}
+*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:#2a3a54 transparent}
+[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;min-height:100vh;color:var(--text);background:var(--bg);font-size:13px;line-height:1.5;-webkit-font-smoothing:antialiased}
+body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+  background:
+    radial-gradient(900px 520px at 10% -10%,#1d4ed82e,transparent 60%),
+    radial-gradient(800px 480px at 96% -6%,#16a34a26,transparent 60%),
+    linear-gradient(#ffffff05 1px,transparent 1px) 0 0/32px 32px,
+    linear-gradient(90deg,#ffffff05 1px,transparent 1px) 0 0/32px 32px;
+  -webkit-mask-image:linear-gradient(#000,#000a 55%,transparent);mask-image:linear-gradient(#000,#000a 55%,transparent)}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer}
+b{font-weight:700}
+code{font-family:var(--mono)}
+@keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@keyframes pulse{0%{box-shadow:0 0 0 0 #4ade80aa}70%,100%{box-shadow:0 0 0 7px #4ade8000}}
+
+/* ───────── Icons ───────── */
+.ico{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
+/* ───────── Top bar ───────── */
+.top{position:sticky;top:0;z-index:20;height:64px;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 24px;
+  background:#08101acc;-webkit-backdrop-filter:blur(16px) saturate(1.4);backdrop-filter:blur(16px) saturate(1.4);border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:12px;min-width:0}
+.mark{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;color:#04130a;flex:none;
+  background:linear-gradient(135deg,#86efac,#4ade80 45%,#60a5fa);box-shadow:0 8px 22px -8px #4ade80aa,0 0 0 1px #ffffff2a inset}
+.mark .ico{width:21px;height:21px;stroke-width:2.2}
+.brand-name{font-weight:800;letter-spacing:.1em;font-size:13px;white-space:nowrap}
+.brand small{display:block;color:var(--dim);font-size:9.5px;letter-spacing:.16em;margin-top:2px;font-weight:600;white-space:nowrap}
+.topright{display:flex;align-items:center;gap:10px}
+.chip{padding:5px 11px;border-radius:999px;background:var(--surface-2);border:1px solid var(--line);color:var(--muted);font-size:11px;font-weight:600}
+.conn{display:inline-flex;align-items:center;gap:7px;padding:5px 11px;border-radius:999px;border:1px solid var(--line-2);background:var(--surface);
+  font-size:10px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+.conn .dot{width:7px;height:7px;border-radius:50%;background:var(--dim)}
+.conn.on{color:var(--green);border-color:#4ade8042;background:#4ade800e}
+.conn.on .dot{background:var(--green);animation:pulse 2s infinite}
+.conn.warn{color:var(--amber);border-color:#fbbf2442;background:#fbbf240e}
+.conn.warn .dot{background:var(--amber)}
+
+/* ───────── Buttons & fields ───────── */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--line-2);background:var(--surface-3);color:var(--text);
+  border-radius:var(--radius-sm);padding:8px 12px;font-size:11.5px;font-weight:650;line-height:1.2;white-space:nowrap;transition:background .15s,border-color .15s,transform .05s,filter .15s}
+.btn:hover{border-color:#3b5173;background:#1d2a40}
+.btn:active{transform:translateY(1px)}
+.btn:focus-visible,.report:focus-visible,summary:focus-visible{outline:2px solid #4ade8099;outline-offset:2px}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn .ico{width:14px;height:14px}
+.btn.sm{padding:5px 9px;font-size:10.5px}
+.btn.primary{background:linear-gradient(180deg,#5eea92,#34c76a);border-color:#6ff0a0;color:#04130a;box-shadow:0 8px 20px -10px #4ade80cc}
+.btn.primary:hover{filter:brightness(1.08);background:linear-gradient(180deg,#5eea92,#34c76a)}
+.btn.flat{background:transparent;border-color:transparent;color:var(--muted)}
+.btn.flat:hover{background:#ffffff0a;color:var(--text)}
+.agent .btn.flat:hover,.file .btn.flat:hover,.provider .btn.flat:hover{background:#f8717116;color:var(--red)}
+.field{display:flex;flex-direction:column;gap:6px;margin:11px 0}
+.field:first-child{margin-top:0}
+.field label{font-size:9.5px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
+input,textarea,select{width:100%;padding:9px 11px;border-radius:var(--radius-sm);border:1px solid var(--line-2);background:#080d15;color:var(--text);outline:none;font-size:12px;transition:border-color .15s,box-shadow .15s}
+input:focus,textarea:focus,select:focus{border-color:#4ade8088;box-shadow:0 0 0 3px #4ade8018}
+::placeholder{color:var(--dim)}
+select{appearance:none;-webkit-appearance:none;padding-right:30px;cursor:pointer;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238a9bb4' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 10px center}
+textarea{resize:none;min-height:46px;max-height:200px;line-height:1.55}
+.toolbar{display:flex;gap:8px;align-items:center}
+.small{font-size:10.5px;line-height:1.55;color:var(--dim);margin:8px 0 0}
+.note{margin-top:11px;padding:9px 11px;border-radius:var(--radius-sm);border:1px solid #fbbf2430;background:#fbbf2410;color:#e6cf9b;font-size:10.5px;line-height:1.55}
+.pill{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:2px 8px;font-size:9.5px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;background:#ffffff10;color:var(--muted);white-space:nowrap}
+.pill.green,.pill[data-s="done"],.pill[data-s="completed"]{background:#4ade8020;color:#86efac}
+.pill.blue,.pill[data-s="in_progress"],.pill[data-s="in progress"],.pill[data-s="claimed"],.pill[data-s="assigned"]{background:#60a5fa20;color:#93c5fd}
+.pill.violet{background:#a78bfa22;color:#c4b5fd}
+.pill[data-s="open"],.pill[data-s="todo"],.pill[data-s="pending"]{background:#fbbf2420;color:#fcd34d}
+.pill[data-s="blocked"],.pill[data-s="failed"]{background:#f8717122;color:#fca5a5}
+.tag{font-style:normal;font-size:9px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;padding:2px 6px;border-radius:5px;background:#ffffff10;color:var(--muted)}
+
+/* ───────── Layout ───────── */
+.wrap{max-width:1760px;margin:0 auto;padding:20px 24px 40px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px}
+.stat{--c:var(--blue);display:flex;align-items:center;gap:14px;padding:14px 16px;border:1px solid var(--line);border-radius:var(--radius);
+  background:linear-gradient(180deg,var(--surface-2),var(--surface));box-shadow:var(--shadow)}
+.sicon{width:40px;height:40px;border-radius:11px;display:grid;place-items:center;color:var(--c);background:color-mix(in srgb,var(--c) 13%,transparent);border:1px solid color-mix(in srgb,var(--c) 28%,transparent)}
+.sicon .ico{width:19px;height:19px}
+.stat label{display:block;font-size:9.5px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
+.stat strong{display:block;font-size:26px;line-height:1.1;font-weight:800;font-variant-numeric:tabular-nums;margin-top:2px}
+.layout{display:grid;grid-template-columns:300px minmax(0,1fr) 340px;gap:14px;align-items:start}
+.leftcol,.rightcol{display:flex;flex-direction:column;gap:14px;min-width:0}
+.panel{min-width:0;overflow:hidden;border:1px solid var(--line);border-radius:var(--radius);background:linear-gradient(180deg,var(--surface-2),var(--surface));box-shadow:var(--shadow)}
+.head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:11px 14px;border-bottom:1px solid var(--line)}
+.head h2{display:flex;align-items:center;gap:8px;margin:0;font-size:10.5px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;color:#c3d0e4}
+.head h2 .ico{width:15px;height:15px;color:var(--dim)}
+.body{padding:14px}
+
+/* ───────── Lists ───────── */
+.agents,.providers,.tasks,.reports,.activity,.files{display:flex;flex-direction:column;gap:8px}
+.activity,.tasks,.reports,.files{max-height:340px;overflow:auto;padding-right:2px}
+.provider,.agent,.task,.report,.event,.file{border:1px solid var(--line);background:#0b121c;border-radius:11px;padding:10px 11px;min-width:0}
+.provider,.agent,.file{display:flex;align-items:center;gap:10px}
+.pinfo,.agentinfo,.fileinfo{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.agentinfo{align-items:flex-start}
+.pinfo b,.agentinfo b,.fileinfo b,.task b,.report b{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pinfo small,.fileinfo small,.task small,.report small{font-size:10.5px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sdot{width:8px;height:8px;border-radius:50%;background:var(--dim);flex:none}
+.sdot.on{background:var(--green);box-shadow:0 0 8px #4ade8099}
+.status.on{color:#86efac}
+.actions{display:flex;gap:2px;flex:none}
+.task{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.task .row{display:flex;width:100%;justify-content:space-between;align-items:center;gap:8px}
+.task small{white-space:normal;line-height:1.5}
+.task .result{width:100%;font-size:11px;color:#b6c4d9;padding:6px 9px;border-left:2px solid var(--green);background:#4ade8009;border-radius:0 7px 7px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.report{cursor:pointer;display:flex;flex-direction:column;gap:3px;position:relative;padding-right:30px;transition:border-color .15s,background .15s}
+.report::after{content:"›";position:absolute;right:12px;top:50%;transform:translateY(-50%);color:var(--dim);font-size:18px}
+.report:hover{border-color:#3b5173;background:#0f1824}
+.event{border-left:2px solid #3b82f6;padding:8px 10px}
+.event.good{border-left-color:var(--green)}
+.event.bad{border-left-color:var(--red)}
+.evtop{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:11px}
+.evtop span{margin-left:auto;font-size:10px;color:var(--dim)}
+.event p{margin:5px 0 0;font-size:10.5px;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
+.empty{display:flex;flex-direction:column;align-items:center;gap:3px;padding:20px 12px;text-align:center;color:var(--muted);font-size:11px}
+.empty .ico{width:26px;height:26px;color:var(--dim);margin-bottom:5px;stroke-width:1.5}
+.empty b{color:#b9c6da;font-size:12px}
+.empty span{color:var(--dim);font-size:10.5px;max-width:250px}
+.avatar{flex:none;width:30px;height:30px;border-radius:10px;display:grid;place-items:center;font-size:10.5px;font-weight:800;
+  background:hsl(var(--h,210) 55% 19%);color:hsl(var(--h,210) 90% 80%);border:1px solid hsl(var(--h,210) 50% 31%)}
+.urlbox{display:flex;gap:6px;align-items:stretch}
+.mcpurl{flex:1;min-width:0;padding:8px 10px;border-radius:var(--radius-sm);border:1px dashed var(--line-2);background:#080d15;color:#b9d2f4;font-size:10.5px;word-break:break-all}
+.addconn{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
+.addconn summary{display:flex;align-items:center;gap:7px;cursor:pointer;list-style:none;color:var(--muted);font-size:11px;font-weight:700;user-select:none}
+.addconn summary::-webkit-details-marker{display:none}
+.addconn summary:hover{color:var(--text)}
+.addconn summary .ico{width:14px;height:14px;transition:transform .2s}
+.addconn[open] summary .ico{transform:rotate(45deg)}
+.providerform{padding-top:12px}
+
+/* ───────── Chat ───────── */
+.chatpanel{display:flex;flex-direction:column;height:calc(100vh - 176px);min-height:560px;position:sticky;top:80px}
+.roomhead{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:13px 16px;border-bottom:1px solid var(--line)}
+.roomtitle span{display:block;font-size:15px;font-weight:800}
+.roomtitle small{display:block;color:var(--dim);font-size:10.5px;margin-top:2px}
+.messages{flex:1;min-height:0;overflow:auto;padding:18px;display:flex;flex-direction:column;gap:14px}
+.messages .empty{margin:auto}
+.message{display:flex;gap:10px;max-width:88%;align-self:flex-start;animation:rise .25s ease both}
+.message.user{align-self:flex-end;flex-direction:row-reverse}
+.bubble{min-width:0;border:1px solid var(--line-2);background:var(--surface-3);border-radius:4px 14px 14px 14px;padding:9px 13px}
+.message.user .bubble{background:linear-gradient(180deg,#1c3a63,#17304f);border-color:#2f5a8f;border-radius:14px 4px 14px 14px}
+.message.review .bubble{border-color:#6d56a8;background:#19162f}
+.message.final_report .bubble{border-color:#2f8f66;background:#0e2920}
+.message.review .tag{background:#a78bfa22;color:#c4b5fd}
+.message.final_report .tag{background:#4ade8022;color:#86efac}
+.meta{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:4px;font-size:11px}
+.meta b{color:#dbe6f7}
+.meta span{color:var(--dim);font-size:10.5px}
+.msgbody{font-size:12.5px;line-height:1.62;white-space:pre-wrap;overflow-wrap:anywhere}
+.composer{padding:12px 14px 14px;border-top:1px solid var(--line);background:#0a1019}
+.controls{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:9px}
+.composebottom{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:9px}
+.busy{color:var(--amber);font-size:10.5px;min-height:15px}
+.hint{color:var(--dim);font-size:10px}
+
+/* ───────── Modal, toasts, login ───────── */
+.modal{position:fixed;inset:0;display:none;place-items:center;background:#03060bcc;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);z-index:40;padding:18px}
+.dialog{width:min(580px,100%);max-height:88vh;overflow:auto;padding:20px;border:1px solid var(--line-2);border-radius:16px;background:var(--surface-2);box-shadow:0 30px 80px -20px #000;animation:rise .2s ease both}
+.dialog h3{margin:0 0 12px;font-size:15px}
+.dialog .toolbar{justify-content:flex-end;margin-top:14px}
+.token{padding:11px 12px;background:#070b12;border:1px solid var(--line-2);border-radius:var(--radius-sm);word-break:break-all;font:11.5px/1.5 var(--mono);color:#bfe0ff;margin:12px 0}
+.reportbody{margin:0;padding:13px;background:#080d15;border:1px solid var(--line);border-radius:10px;max-height:60vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.7 var(--font);color:#cfdaec}
+.toasts{position:fixed;right:18px;bottom:18px;z-index:60;display:flex;flex-direction:column;gap:8px;width:min(380px,calc(100vw - 36px));pointer-events:none}
+.toast{pointer-events:auto;padding:10px 13px;border:1px solid var(--line-2);border-left:3px solid var(--blue);border-radius:11px;background:#0f1726;font-size:12px;box-shadow:0 14px 36px -12px #000;animation:rise .2s ease both;transition:opacity .25s,transform .25s}
+.toast.ok{border-left-color:var(--green)}
+.toast.error{border-left-color:var(--red)}
+.toast.out{opacity:0;transform:translateY(6px)}
+.login{position:fixed;inset:0;z-index:50;display:grid;place-items:center;padding:18px;overflow:auto;
+  background:radial-gradient(700px 420px at 50% 0,#1d4ed833,transparent 65%),radial-gradient(600px 400px at 90% 100%,#16a34a24,transparent 65%),var(--bg)}
+.loginbox{width:min(430px,100%);padding:28px;border:1px solid var(--line-2);border-radius:18px;background:linear-gradient(180deg,#131c2b,#0e1520);box-shadow:0 40px 90px -30px #000,0 0 0 1px #ffffff06 inset}
+.loginbox .mark{width:46px;height:46px;border-radius:13px;margin-bottom:16px}
+.loginbox .mark .ico{width:25px;height:25px}
+.loginbox h1{margin:0 0 6px;font-size:20px;letter-spacing:-.01em}
+.loginbox p{margin:0;color:var(--muted);font-size:12px;line-height:1.6}
+.loginbox .field{margin:18px 0 12px}
+.loginbox .btn.primary{width:100%;padding:10px}
+.loginerr{min-height:18px;margin-top:10px!important;font-size:11px!important;color:var(--muted)!important}
+.loginerr.bad{color:var(--red)!important}
+#providerRouterNameField[hidden],#providerRouterBaseField[hidden]{display:none!important}
+
+/* ───────── Responsive ───────── */
+@media(max-width:1280px){
+  .layout{grid-template-columns:300px minmax(0,1fr)}
+  .rightcol{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+}
+@media(max-width:860px){
+  .top{padding:0 14px}.brand small,.chip{display:none}
+  .wrap{padding:12px 12px 32px}
+  .stats{grid-template-columns:repeat(2,1fr);gap:9px}
+  .stat{padding:11px 12px;gap:11px}.sicon{width:34px;height:34px}.stat strong{font-size:21px}
+  .layout{grid-template-columns:1fr}
+  .chatpanel{order:1;position:static;height:75vh;min-height:480px}
+  .leftcol{order:2}.rightcol{order:3;display:flex}
+  .message{max-width:96%}
+  .hint{display:none}
+}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
 </style></head>
 <body>
-<header class="top"><div class="brand"><div class="mark">✦</div><div>EZUHC COMMAND CENTRE<small>ONE ROOM · MULTIPLE AIs · PROJECT ISOLATION</small></div></div><div class="topright"><span id="connection">OFFLINE</span><span class="small" id="who">Not connected</span><button class="btn flat" id="logout">Disconnect</button></div></header>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-cube" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.27 6.96 12 12.01l8.73-5.05M12 22.08V12"/></symbol>
+<symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+<symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="m9 11 3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></symbol>
+<symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/></symbol>
+<symbol id="i-folder" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></symbol>
+<symbol id="i-plug" viewBox="0 0 24 24"><path d="M12 22v-5M9 8V2M15 8V2"/><path d="M18 8v5a6 6 0 0 1-12 0V8z"/></symbol>
+<symbol id="i-pulse" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+<symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5M12 3v12"/></symbol>
+<symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="m19 6-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></symbol>
+<symbol id="i-power" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><path d="M12 2v10"/></symbol>
+</defs></svg>
+
+<header class="top">
+  <div class="brand">
+    <div class="mark"><svg class="ico"><use href="#i-cube"/></svg></div>
+    <div><div class="brand-name">EZUHC COMMAND CENTRE</div><small>ONE ROOM · MULTIPLE AIs · PROJECT ISOLATION</small></div>
+  </div>
+  <div class="topright">
+    <span class="conn off" id="connection"><i class="dot"></i><span id="connLabel">Offline</span></span>
+    <span class="chip" id="who">Not connected</span>
+    <button class="btn flat" id="logout" type="button"><svg class="ico"><use href="#i-power"/></svg><span>Disconnect</span></button>
+  </div>
+</header>
+
 <main class="wrap" id="app" hidden>
-<section class="stats"><div class="stat"><label>AI peers</label><strong id="peerCount">0</strong></div><div class="stat"><label>Project messages</label><strong id="messageCount">0</strong></div><div class="stat"><label>Tasks</label><strong id="taskCount">0</strong></div><div class="stat"><label>Final reports</label><strong id="reportCount">0</strong></div></section>
-<section class="layout">
-<aside class="leftcol">
-<div class="panel"><div class="head"><b>PROJECT WORKSPACES</b><button class="btn" id="newProject">＋ New</button></div><div class="body"><div class="field"><label>ACTIVE PROJECT</label><select id="projectSelect"></select></div><div class="small" id="projectDescription"></div><div class="note">Each project has its own chat, tasks, reports, and MCP history. Project IDs are required in MCP room tools.</div></div></div>
-<div class="panel" style="margin-top:11px"><div class="head"><b>AI CONNECTIONS</b><span class="small">Encrypted keys</span></div><div class="body"><div class="providers" id="providerList"><div class="empty">Loading providers…</div></div><div class="field"><label>CONNECTION</label><select id="providerName"><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="google">Google Gemini</option><option value="deepseek">DeepSeek</option><option value="router_new">＋ Add OpenAI-compatible router</option></select></div><div class="field" id="providerRouterNameField" hidden><label>CONNECTION NAME</label><input id="providerRouterName" maxlength="60" placeholder="e.g. OpenRouter"></div><div class="field" id="providerRouterBaseField" hidden><label>ROUTER BASE URL</label><input id="providerRouterBase" type="url" placeholder="https://openrouter.ai/api/v1"><p class="small">Use the API root ending in /v1, not /chat/completions. OpenRouter: https://openrouter.ai/api/v1. For OmniRoute, use the public HTTPS endpoint shown in its dashboard.</p></div><div class="field"><label>MODEL ID</label><input id="providerModel" placeholder="e.g. anthropic/claude-sonnet-4.6"></div><div class="field"><label>API KEY</label><input id="providerKey" type="password" autocomplete="off" placeholder="Paste provider API key"></div><div class="toolbar"><button class="btn primary" id="saveProvider">Save connection</button><button class="btn" id="testProvider">Test</button></div><p class="small">Keys are encrypted by the server and never shown again. Leave the key blank to keep an existing key. API usage and free-tier limits depend on your router/model provider.</p></div></div>
-<div class="panel" style="margin-top:11px"><div class="head"><b>PROJECT PEERS</b><button class="btn" id="addAgent">＋ Add AI</button></div><div class="body"><div class="agents" id="agentList"><div class="empty">No peers yet.</div></div><p class="small">Each peer has a separate access scope. All use the same MCP URL; the token controls which tool groups are visible. New peers are added to existing projects when Command Centre access is enabled.</p><div class="field"><label>SHARED MCP URL</label><div class="mcpurl" id="mcpUrl"></div></div><button class="btn" id="copyMcp">Copy MCP URL</button></div></div>
-</aside>
-<section class="panel chatpanel"><div class="roomhead"><div class="roomtitle" id="roomTitle">Shared project room<small id="roomSubtitle">All selected project activity appears here.</small></div><span class="pill">SHARED ROOM</span></div><div class="messages" id="messages"><div class="empty">Choose a project and start a conversation.</div></div><form class="composer" id="chatForm"><div class="controls"><select id="chatProvider"></select><select id="chatMode"><option value="single">Selected AI only</option><option value="team">Selected AI + peer review + final report</option><option value="all">Ask all connected AIs independently</option></select></div><textarea id="chatInput" maxlength="10000" placeholder="Message your AI team… (Enter to send, Shift+Enter for new line)" required></textarea><div class="composebottom"><span class="busy" id="busy"></span><button class="btn primary" id="send" type="submit">Send message ↗</button></div></form></section>
-<aside class="rightcol"><div class="panel"><div class="head"><b>ACTIVITY</b><span class="small">Project scoped</span></div><div class="body"><div class="activity" id="activity"><div class="empty">No activity yet.</div></div></div></div><div class="panel"><div class="head"><b>TASK BOARD</b><button class="btn" id="addTask">＋ Task</button></div><div class="body"><div class="tasks" id="tasks"><div class="empty">No tasks.</div></div></div></div><div class="panel"><div class="head"><b>FINAL REPORTS</b><span class="small">Archive</span></div><div class="body"><div class="reports" id="reports"><div class="empty">No reports yet.</div></div></div></div><div class="panel"><div class="head"><b>PROJECT FILES</b><button class="btn" id="uploadFile">＋ Upload</button></div><div class="body"><input id="filePicker" type="file" hidden><div class="files" id="files"><div class="empty">No files in this project.</div></div><p class="small">Stored privately in this project's database. Maximum 5 MiB per file.</p></div></div></aside>
-</section></main>
-<div class="login" id="login"><form class="loginbox" id="loginForm"><div class="mark">✦</div><h1>Connect to your Command Centre</h1><p>Use the dashboard operator token generated for this Render service. It is held in page memory and not saved to browser storage.</p><div class="field"><label>OPERATOR TOKEN</label><input type="password" id="token" autocomplete="off" required placeholder="Paste Render-generated access token"></div><button class="btn primary" type="submit">Open Command Centre</button><p id="loginError"></p></form></div>
-<div class="modal" id="modal"><div class="dialog"><h3 id="modalTitle">New AI peer</h3><div id="modalContent"></div><div class="toolbar" style="justify-content:flex-end;margin-top:12px"><button class="btn" id="modalClose">Close</button><button class="btn primary" id="modalCopy" hidden>Copy token</button></div></div></div>
+  <section class="stats">
+    <div class="stat" style="--c:var(--blue)"><div class="sicon"><svg class="ico"><use href="#i-users"/></svg></div><div><label>AI peers</label><strong id="peerCount">0</strong></div></div>
+    <div class="stat" style="--c:var(--green)"><div class="sicon"><svg class="ico"><use href="#i-chat"/></svg></div><div><label>Project messages</label><strong id="messageCount">0</strong></div></div>
+    <div class="stat" style="--c:var(--amber)"><div class="sicon"><svg class="ico"><use href="#i-check"/></svg></div><div><label>Tasks</label><strong id="taskCount">0</strong></div></div>
+    <div class="stat" style="--c:var(--violet)"><div class="sicon"><svg class="ico"><use href="#i-doc"/></svg></div><div><label>Final reports</label><strong id="reportCount">0</strong></div></div>
+  </section>
+
+  <section class="layout">
+    <aside class="leftcol">
+      <div class="panel">
+        <div class="head"><h2><svg class="ico"><use href="#i-folder"/></svg>Projects</h2><button class="btn sm" id="newProject" type="button"><svg class="ico"><use href="#i-plus"/></svg>New</button></div>
+        <div class="body">
+          <div class="field"><label for="projectSelect">Active project</label><select id="projectSelect"></select></div>
+          <p class="small" id="projectDescription"></p>
+          <div class="note">Each project has its own chat, tasks, reports and MCP history. Project IDs are required in MCP room tools.</div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="head"><h2><svg class="ico"><use href="#i-users"/></svg>AI peers</h2><button class="btn sm" id="addAgent" type="button"><svg class="ico"><use href="#i-plus"/></svg>Add AI</button></div>
+        <div class="body">
+          <div class="agents" id="agentList"></div>
+          <div class="field"><label>Shared MCP URL</label>
+            <div class="urlbox"><code class="mcpurl" id="mcpUrl"></code><button class="btn sm" id="copyMcp" type="button" title="Copy MCP URL" aria-label="Copy MCP URL"><svg class="ico"><use href="#i-copy"/></svg></button></div>
+          </div>
+          <p class="small">Every AI uses the same URL. Its token decides which tool groups it can see. New peers join existing projects when Command Centre access is enabled.</p>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="head"><h2><svg class="ico"><use href="#i-plug"/></svg>AI connections</h2><span class="small" style="margin:0">Encrypted keys</span></div>
+        <div class="body">
+          <div class="providers" id="providerList"></div>
+          <details class="addconn" id="providerDetails">
+            <summary><svg class="ico"><use href="#i-plus"/></svg>Add or edit a connection</summary>
+            <div class="providerform">
+              <div class="field"><label for="providerName">Connection</label><select id="providerName"><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="google">Google Gemini</option><option value="deepseek">DeepSeek</option><option value="router_new">＋ Add OpenAI-compatible router</option></select></div>
+              <div class="field" id="providerRouterNameField" hidden><label for="providerRouterName">Connection name</label><input id="providerRouterName" maxlength="60" placeholder="e.g. OpenRouter"></div>
+              <div class="field" id="providerRouterBaseField" hidden><label for="providerRouterBase">Router base URL</label><input id="providerRouterBase" type="url" placeholder="https://openrouter.ai/api/v1"><p class="small">Use the API root ending in /v1, not /chat/completions. OpenRouter: https://openrouter.ai/api/v1. For OmniRoute, use the public HTTPS endpoint shown in its dashboard.</p></div>
+              <div class="field"><label for="providerModel">Model ID</label><input id="providerModel" placeholder="e.g. anthropic/claude-sonnet-4.6"></div>
+              <div class="field"><label for="providerKey">API key</label><input id="providerKey" type="password" autocomplete="off" placeholder="Paste provider API key"></div>
+              <div class="toolbar"><button class="btn primary" id="saveProvider" type="button">Save connection</button><button class="btn" id="testProvider" type="button">Test</button></div>
+              <p class="small">Keys are encrypted by the server and never shown again. Leave the key blank to keep an existing key. API usage and free-tier limits depend on your router or model provider.</p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </aside>
+
+    <section class="panel chatpanel">
+      <div class="roomhead">
+        <div class="roomtitle"><span id="roomTitle">Shared project room</span><small id="roomSubtitle">All selected project activity appears here.</small></div>
+        <span class="pill green">Shared room</span>
+      </div>
+      <div class="messages" id="messages"></div>
+      <form class="composer" id="chatForm">
+        <div class="controls">
+          <select id="chatProvider" aria-label="AI connection"></select>
+          <select id="chatMode" aria-label="Reply mode">
+            <option value="single">Selected AI only</option>
+            <option value="team">Selected AI + peer review + final report</option>
+            <option value="all">Ask all connected AIs independently</option>
+          </select>
+        </div>
+        <textarea id="chatInput" maxlength="10000" rows="1" placeholder="Message your AI team…" required></textarea>
+        <div class="composebottom">
+          <span class="busy" id="busy"></span>
+          <span class="hint">Enter to send · Shift+Enter for a new line</span>
+          <button class="btn primary" id="send" type="submit"><svg class="ico"><use href="#i-send"/></svg>Send</button>
+        </div>
+      </form>
+    </section>
+
+    <aside class="rightcol">
+      <div class="panel">
+        <div class="head"><h2><svg class="ico"><use href="#i-pulse"/></svg>Activity</h2><span class="small" style="margin:0">Project scoped</span></div>
+        <div class="body"><div class="activity" id="activity"></div></div>
+      </div>
+      <div class="panel">
+        <div class="head"><h2><svg class="ico"><use href="#i-check"/></svg>Task board</h2><button class="btn sm" id="addTask" type="button"><svg class="ico"><use href="#i-plus"/></svg>Task</button></div>
+        <div class="body"><div class="tasks" id="tasks"></div></div>
+      </div>
+      <div class="panel">
+        <div class="head"><h2><svg class="ico"><use href="#i-doc"/></svg>Final reports</h2><span class="small" style="margin:0">Archive</span></div>
+        <div class="body"><div class="reports" id="reports"></div></div>
+      </div>
+      <div class="panel">
+        <div class="head"><h2><svg class="ico"><use href="#i-folder"/></svg>Project files</h2><button class="btn sm" id="uploadFile" type="button"><svg class="ico"><use href="#i-upload"/></svg>Upload</button></div>
+        <div class="body">
+          <input id="filePicker" type="file" hidden>
+          <div class="files" id="files"></div>
+          <p class="small">Stored privately in this project's database. Maximum 5 MiB per file.</p>
+        </div>
+      </div>
+    </aside>
+  </section>
+</main>
+
+<div class="login" id="login">
+  <form class="loginbox" id="loginForm">
+    <div class="mark"><svg class="ico"><use href="#i-cube"/></svg></div>
+    <h1>Connect to your Command Centre</h1>
+    <p>Use the dashboard operator token generated for this Render service. It is held in page memory only and never saved to browser storage.</p>
+    <div class="field"><label for="token">Operator token</label><input type="password" id="token" autocomplete="off" required placeholder="Paste Render-generated access token"></div>
+    <button class="btn primary" type="submit">Open Command Centre</button>
+    <p class="loginerr" id="loginError"></p>
+  </form>
+</div>
+
+<div class="modal" id="modal"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+  <h3 id="modalTitle">New AI peer</h3>
+  <div id="modalContent"></div>
+  <div class="toolbar"><button class="btn" id="modalClose" type="button">Close</button><button class="btn primary" id="modalCopy" type="button" hidden>Copy token</button></div>
+</div></div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
 <script>
 (()=>{
-let token="",projects=[],activeProject="",snapshot={messages:[],tasks:[],reports:[],activity:[],agents:[],files:[]},providers=[];const elementTags={"activity":"div","addAgent":"button","addTask":"button","agentList":"div","app":"main","busy":"span","chatForm":"form","chatInput":"textarea","chatMode":"select","chatProvider":"select","connection":"span","copyMcp":"button","filePicker":"input","files":"div","login":"div","loginError":"p","loginForm":"form","logout":"button","mcpUrl":"div","messageCount":"strong","messages":"div","modal":"div","modalClose":"button","modalContent":"div","modalCopy":"button","modalTitle":"h3","newProject":"button","peerCount":"strong","projectDescription":"div","projectSelect":"select","providerKey":"input","providerList":"div","providerModel":"input","providerName":"select","providerRouterBase":"input","providerRouterBaseField":"div","providerRouterName":"input","providerRouterNameField":"div","reportCount":"strong","reports":"div","roomSubtitle":"small","roomTitle":"div","saveProvider":"button","send":"button","taskCount":"strong","tasks":"div","testProvider":"button","token":"input","uploadFile":"button","who":"span"};const $=id=>{let el=document.getElementById(id);if(!el){const tag=elementTags[id]||"div";el=document.createElement(tag);el.id=id;el.dataset.ezuhcRecovered="true";document.body.appendChild(el);console.error(`EzUHC dashboard recovered missing DOM element #${id}`);}return el;};const esc=s=>String(s??"").replace(/[&<>\"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let poll=0,token="",projects=[],activeProject="",snapshot={messages:[],tasks:[],reports:[],activity:[],agents:[],files:[]},providers=[];const elementTags={"activity":"div","addAgent":"button","addTask":"button","agentList":"div","app":"main","busy":"span","chatForm":"form","chatInput":"textarea","chatMode":"select","chatProvider":"select","connection":"span","copyMcp":"button","filePicker":"input","files":"div","login":"div","loginError":"p","loginForm":"form","logout":"button","mcpUrl":"div","messageCount":"strong","messages":"div","modal":"div","modalClose":"button","modalContent":"div","modalCopy":"button","modalTitle":"h3","newProject":"button","peerCount":"strong","projectDescription":"div","projectSelect":"select","providerKey":"input","providerList":"div","providerModel":"input","providerName":"select","providerRouterBase":"input","providerRouterBaseField":"div","providerRouterName":"input","providerRouterNameField":"div","reportCount":"strong","reports":"div","roomSubtitle":"small","roomTitle":"div","saveProvider":"button","send":"button","taskCount":"strong","tasks":"div","testProvider":"button","token":"input","uploadFile":"button","who":"span"};const $=id=>{let el=document.getElementById(id);if(!el){const tag=elementTags[id]||"div";el=document.createElement(tag);el.id=id;el.dataset.ezuhcRecovered="true";document.body.appendChild(el);console.error(`EzUHC dashboard recovered missing DOM element #${id}`);}return el;};const esc=s=>String(s??"").replace(/[&<>\"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const SCOPES={pterodactyl:["Pterodactyl only","blue"],command_center:["Command Centre only","violet"],both:["Both","green"]},KIND_LABELS={review:"Peer review",final_report:"Final report"};
+function toast(msg,type="info"){const h=$("toasts"),t=document.createElement("div");t.className=`toast ${type}`;t.textContent=String(msg);h.append(t);setTimeout(()=>{t.classList.add("out");setTimeout(()=>t.remove(),260);},type==="error"?6500:3800);}
+function setConn(state){const c=$("connection");c.className=`conn ${state}`;$("connLabel").textContent=({on:"Connected",warn:"Reconnecting",off:"Offline"})[state]||"Offline";}
+function same(host,data){const s=JSON.stringify(data);if(host.dataset.sig===s)return true;host.dataset.sig=s;return false;}
+const fmtTime=v=>{const d=new Date(v);if(isNaN(d))return"";const t=d.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});return d.toDateString()===new Date().toDateString()?t:`${d.toLocaleDateString([],{month:"short",day:"numeric"})} · ${t}`;};
+const fmtSize=b=>b<1024?`${b} B`:b<1048576?`${Math.ceil(b/1024)} KB`:`${(b/1048576).toFixed(1)} MB`;
+const hue=s=>{let h=0;for(const c of String(s))h=(h*31+c.charCodeAt(0))%360;return h;};
+function avatar(name){const a=document.createElement("div");a.className="avatar";a.textContent=String(name||"?").trim().split(/\s+/).slice(0,2).map(w=>w[0]).join("").toUpperCase()||"?";a.style.setProperty("--h",hue(name));return a;}
+function emptyState(icon,title,hint){const d=document.createElement("div");d.className="empty";d.innerHTML=`<svg class="ico"><use href="#i-${icon}"/></svg><b>${esc(title)}</b><span>${esc(hint||"")}</span>`;return d;}
+function iconBtn(icon,label,cls="btn flat sm"){const b=document.createElement("button");b.type="button";b.className=cls;b.title=label;b.setAttribute("aria-label",label);b.innerHTML=`<svg class="ico"><use href="#i-${icon}"/></svg>`;return b;}
+function autosize(){const t=$("chatInput");t.style.height="auto";t.style.height=Math.min(t.scrollHeight,200)+"px";}
+function closeModal(){$("modal").style.display="none";$("modalCopy").textContent="Copy token";}
 async function api(path,options={}){const headers={...(options.headers||{}),Authorization:`Bearer ${token}`};if(options.body)headers["Content-Type"]="application/json";const r=await fetch(path,{...options,headers,cache:"no-store"});const type=r.headers.get("content-type")||"";const data=type.includes("json")?await r.json():await r.text();if(!r.ok)throw new Error(data.error||`Request failed (${r.status})`);return data;}
-function showModal(title,content,copy){$("modalTitle").textContent=title;$("modalContent").replaceChildren(content);$("modal").style.display="grid";$("modalCopy").hidden=!copy;$("modalCopy").onclick=async()=>{await navigator.clipboard.writeText(copy);$("modalCopy").textContent="Copied";};}
-function renderProjects(){const select=$("projectSelect");select.replaceChildren();for(const p of projects){const o=document.createElement("option");o.value=p.id;o.textContent=p.name;select.append(o);}select.value=activeProject;const p=projects.find(x=>x.id===activeProject);$("projectDescription").textContent=p?.description||"No description.";$("roomTitle").textContent=p?.name||"Shared project room";$("roomSubtitle").textContent="Project context stays separate from every other workspace.";}
-function renderMessages(){const host=$("messages");host.replaceChildren();if(!snapshot.messages.length)host.innerHTML='<div class="empty">This project room is quiet. Start the conversation.</div>';for(const m of snapshot.messages){const n=document.createElement("article");n.className=`message ${m.kind||""}`;const meta=document.createElement("div");meta.className="meta";meta.textContent=m.sender_name||m.senderName||"AI";const time=document.createElement("span");time.textContent=new Date(m.created_at||m.createdAt).toLocaleString();meta.append(time);const body=document.createElement("div");body.className="msgbody";body.textContent=m.body;n.append(meta,body);host.append(n);}host.scrollTop=host.scrollHeight;$("messageCount").textContent=snapshot.messages.length;}
-function renderActivity(){const host=$("activity");host.replaceChildren();const events=[...snapshot.activity].reverse();if(!events.length)host.innerHTML='<div class="empty">No project activity.</div>';for(const e of events){const n=document.createElement("div");n.className="event";const b=document.createElement("b");b.textContent=`${e.actorName||e.actor_name||"System"} · ${String(e.type).replaceAll("_"," ")}`;const p=document.createElement("p");p.textContent=e.summary||"";const t=document.createElement("p");t.textContent=new Date(e.created_at||e.createdAt).toLocaleTimeString();n.append(b,p,t);host.append(n);}}
-function renderTasks(){const host=$("tasks");host.replaceChildren();if(!snapshot.tasks.length)host.innerHTML='<div class="empty">No tasks in this project.</div>';for(const t of snapshot.tasks){const n=document.createElement("div");n.className="task";const row=document.createElement("div");row.className="row";const b=document.createElement("b");b.textContent=t.title;const state=document.createElement("span");state.className="pill";state.textContent=t.status;row.append(b,state);const d=document.createElement("small");d.textContent=t.description||t.id;n.append(row,d);if(t.result){const r=document.createElement("small");r.textContent=t.result;n.append(r);}if(t.status!=="done"){const done=document.createElement("button");done.className="btn";done.textContent="Mark done";done.style.marginTop="7px";done.onclick=async()=>{try{await api(`/api/projects/${activeProject}/tasks/${t.id}`,{method:"PATCH",body:JSON.stringify({status:"done"})});await refresh();}catch(e){alert(e.message);}};n.append(done);}host.append(n);}$("taskCount").textContent=snapshot.tasks.length;}
-function renderReports(){const host=$("reports");host.replaceChildren();if(!snapshot.reports.length)host.innerHTML='<div class="empty">No final reports yet.</div>';for(const r of snapshot.reports){const n=document.createElement("div");n.className="report";const b=document.createElement("b");b.textContent=r.title;const s=document.createElement("small");s.textContent=`${r.provider||"AI"} · ${new Date(r.created_at||r.createdAt).toLocaleString()}`;const open=document.createElement("button");open.className="btn";open.textContent="Open report";open.style.marginTop="7px";open.onclick=()=>{const box=document.createElement("pre");box.style.whiteSpace="pre-wrap";box.style.fontSize="11px";box.textContent=r.body;showModal(r.title,box);};n.append(b,s,open);host.append(n);}$("reportCount").textContent=snapshot.reports.length;}
-function renderFiles(){const host=$("files");if(!host)return;host.replaceChildren();const files=snapshot.files||[];if(!files.length)host.innerHTML='<div class="empty">No files in this project.</div>';for(const f of files){const n=document.createElement("div");n.className="task";const name=document.createElement("b");name.textContent=f.filename;const meta=document.createElement("small");meta.textContent=`${Math.ceil((f.sizeBytes||f.size_bytes||0)/1024)} KB · ${f.uploadedBy||f.uploaded_by||"peer"}`;const download=document.createElement("button");download.className="btn";download.textContent="Download";download.onclick=async()=>{try{const r=await fetch(`/api/projects/${activeProject}/files/${f.id}`,{headers:{Authorization:`Bearer ${token}`},cache:"no-store"});if(!r.ok)throw new Error("Download failed.");const blob=await r.blob();const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=f.filename;a.click();URL.revokeObjectURL(url);}catch(e){alert(e.message);}};const del=document.createElement("button");del.className="btn flat";del.textContent="Delete";del.onclick=async()=>{if(!confirm(`Delete ${f.filename}?`))return;try{await api(`/api/projects/${activeProject}/files/${f.id}`,{method:"DELETE"});await refresh();}catch(e){alert(e.message);}};n.append(name,meta,download,del);host.append(n);}}
+function showModal(title,content,copy){$("modalTitle").textContent=title;$("modalContent").replaceChildren(content);$("modal").style.display="grid";$("modalCopy").hidden=!copy;$("modalCopy").textContent="Copy token";$("modalCopy").onclick=async()=>{try{await navigator.clipboard.writeText(copy);$("modalCopy").textContent="Copied";}catch(e){toast("Could not copy. Select the token and copy it manually.","error");}};}
+function renderProjects(){const select=$("projectSelect"),sig=JSON.stringify([projects.map(p=>[p.id,p.name]),activeProject]);if(select.dataset.sig!==sig){select.dataset.sig=sig;select.replaceChildren();for(const p of projects){const o=document.createElement("option");o.value=p.id;o.textContent=p.name;select.append(o);}select.value=activeProject;}const p=projects.find(x=>x.id===activeProject);$("projectDescription").textContent=p?.description||"No description.";$("roomTitle").textContent=p?.name||"Shared project room";$("roomSubtitle").textContent="Project context stays separate from every other workspace.";}
+function renderMessages(){const host=$("messages");$("messageCount").textContent=snapshot.messages.length;if(same(host,snapshot.messages))return;const changed=host.dataset.proj!==activeProject;host.dataset.proj=activeProject;const stick=changed||host.scrollHeight-host.scrollTop-host.clientHeight<90;host.replaceChildren();if(!snapshot.messages.length)host.append(emptyState("chat","This room is quiet","Start the conversation below, or let your AIs post over MCP."));for(const m of snapshot.messages){const name=m.sender_name||m.senderName||"AI",kind=m.kind||"";const n=document.createElement("article");n.className=`message ${kind}`;const bubble=document.createElement("div");bubble.className="bubble";const meta=document.createElement("div");meta.className="meta";const who=document.createElement("b");who.textContent=name;meta.append(who);if(KIND_LABELS[kind]){const tag=document.createElement("em");tag.className="tag";tag.textContent=KIND_LABELS[kind];meta.append(tag);}const time=document.createElement("span");time.textContent=fmtTime(m.created_at||m.createdAt);meta.append(time);const body=document.createElement("div");body.className="msgbody";body.textContent=m.body;bubble.append(meta,body);n.append(avatar(name),bubble);host.append(n);}if(stick)host.scrollTop=host.scrollHeight;}
+function renderActivity(){const host=$("activity");if(same(host,snapshot.activity))return;host.replaceChildren();const events=[...snapshot.activity].reverse();if(!events.length)host.append(emptyState("pulse","No activity yet","Tool calls and room events show up here live."));for(const e of events){const type=String(e.type||"event"),n=document.createElement("div");n.className=`event ${/err|fail|denied|revoke|delete/i.test(type)?"bad":/done|complete|success|finish|report/i.test(type)?"good":""}`;const top=document.createElement("div");top.className="evtop";const b=document.createElement("b");b.textContent=e.actorName||e.actor_name||"System";const tag=document.createElement("em");tag.className="tag";tag.textContent=type.replaceAll("_"," ");const t=document.createElement("span");t.textContent=fmtTime(e.created_at||e.createdAt);top.append(b,tag,t);n.append(top);if(e.summary){const p=document.createElement("p");p.textContent=e.summary;n.append(p);}host.append(n);}}
+function renderTasks(){const host=$("tasks");$("taskCount").textContent=snapshot.tasks.length;if(same(host,snapshot.tasks))return;host.replaceChildren();if(!snapshot.tasks.length)host.append(emptyState("check","No tasks yet","Add one, or let an AI create it over MCP."));for(const t of snapshot.tasks){const n=document.createElement("div");n.className="task";const row=document.createElement("div");row.className="row";const b=document.createElement("b");b.textContent=t.title;const state=document.createElement("span");state.className="pill";state.dataset.s=String(t.status||"").toLowerCase();state.textContent=String(t.status||"open").replaceAll("_"," ");row.append(b,state);const d=document.createElement("small");d.textContent=t.description||t.id;n.append(row,d);if(t.result){const r=document.createElement("div");r.className="result";r.textContent=t.result;n.append(r);}if(t.status!=="done"){const done=document.createElement("button");done.type="button";done.className="btn sm";done.textContent="Mark done";done.onclick=async()=>{try{await api(`/api/projects/${activeProject}/tasks/${t.id}`,{method:"PATCH",body:JSON.stringify({status:"done"})});await refresh();}catch(e){toast(e.message,"error");}};n.append(done);}host.append(n);}}
+function renderReports(){const host=$("reports");$("reportCount").textContent=snapshot.reports.length;if(same(host,snapshot.reports))return;host.replaceChildren();if(!snapshot.reports.length)host.append(emptyState("doc","No final reports yet","Team mode publishes one here after the peer review round."));for(const r of snapshot.reports){const n=document.createElement("div");n.className="report";n.tabIndex=0;n.setAttribute("role","button");const b=document.createElement("b");b.textContent=r.title;const s=document.createElement("small");s.textContent=`${r.provider||"AI"} · ${fmtTime(r.created_at||r.createdAt)}`;const open=()=>{const box=document.createElement("pre");box.className="reportbody";box.textContent=r.body;showModal(r.title,box);};n.onclick=open;n.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();open();}};n.append(b,s);host.append(n);}}
+function renderFiles(){const host=$("files");if(!host)return;const files=snapshot.files||[];if(same(host,files))return;host.replaceChildren();if(!files.length)host.append(emptyState("folder","No files yet","Upload one to share it with every AI in this project."));for(const f of files){const n=document.createElement("div");n.className="file";const info=document.createElement("div");info.className="fileinfo";const name=document.createElement("b");name.textContent=f.filename;const meta=document.createElement("small");meta.textContent=`${fmtSize(f.sizeBytes||f.size_bytes||0)} · ${f.uploadedBy||f.uploaded_by||"peer"}`;info.append(name,meta);const actions=document.createElement("div");actions.className="actions";const download=iconBtn("download","Download");download.onclick=async()=>{try{const r=await fetch(`/api/projects/${activeProject}/files/${f.id}`,{headers:{Authorization:`Bearer ${token}`},cache:"no-store"});if(!r.ok)throw new Error("Download failed.");const blob=await r.blob();const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=f.filename;a.click();URL.revokeObjectURL(url);}catch(e){toast(e.message,"error");}};const del=iconBtn("trash","Delete");del.onclick=async()=>{if(!confirm(`Delete ${f.filename}?`))return;try{await api(`/api/projects/${activeProject}/files/${f.id}`,{method:"DELETE"});await refresh();}catch(e){toast(e.message,"error");}};actions.append(download,del);n.append(info,actions);host.append(n);}}
 function syncProviderForm(){const value=$("providerName").value, p=providers.find(x=>x.provider===value), adding=value==="router_new", router=adding||value.startsWith("router_");$("providerRouterNameField").hidden=!router;$("providerRouterBaseField").hidden=!router;if(adding){$("providerRouterName").value="";$("providerRouterBase").value="https://openrouter.ai/api/v1";$("providerModel").value="";$("providerKey").value="";$("providerModel").placeholder="e.g. openrouter/free";}else if(router){$("providerRouterName").value=p?.name||"Custom router";$("providerRouterBase").value=p?.baseUrl||"";$("providerModel").value=p?.model||"";$("providerModel").placeholder="Model ID from the router";}else{$("providerModel").value=p?.model||"";$("providerModel").placeholder=p?.model||"Model ID";}$("providerKey").placeholder=p?.configured?"Leave blank to keep existing key":"Paste provider API key";$("testProvider").disabled=adding||!p?.configured;}
-function renderProviders(){const host=$("providerList");host.replaceChildren();const select=$("chatProvider");select.replaceChildren();for(const p of providers){const opt=document.createElement("option");opt.value=p.provider;opt.textContent=`${p.name||p.provider.toUpperCase()} · ${p.configured?p.model:"not connected"}`;if(p.configured)select.append(opt);const row=document.createElement("div");row.className="provider";const name=document.createElement("b");name.textContent=p.name||p.provider.toUpperCase();const state=document.createElement("span");state.className=`status ${p.configured?"on":""}`;state.textContent=p.configured?`Connected · ${p.model}`:"Not connected";row.append(name,state);if(p.provider.startsWith("router_")){const del=document.createElement("button");del.className="btn flat";del.textContent="Remove";del.onclick=async()=>{if(!confirm(`Remove ${p.name||"this router"}?`))return;try{await api(`/api/providers/${p.provider}`,{method:"DELETE"});await refresh();}catch(e){alert(e.message);}};row.append(del);}host.append(row);}if(!providers.some(p=>p.configured))host.innerHTML+='<div class="empty">Connect a model API key to enable live responses.</div>';const nameSelect=$("providerName"),selected=nameSelect.value;nameSelect.replaceChildren();for(const p of providers){const opt=document.createElement("option");opt.value=p.provider;opt.textContent=p.name||p.provider.toUpperCase();nameSelect.append(opt);}const add=document.createElement("option");add.value="router_new";add.textContent="＋ Add OpenAI-compatible router";nameSelect.append(add);nameSelect.value=providers.some(p=>p.provider===selected)?selected:(providers.find(p=>p.provider==="openai")?.provider||"openai");$("chatProvider").disabled=!providers.some(p=>p.configured);if(select.options.length)select.value=providers.find(p=>p.configured)?.provider||"";syncProviderForm();}
-function renderAgents(){const host=$("agentList");host.replaceChildren();if(!snapshot.agents.length)host.innerHTML='<div class="empty">No MCP peers registered. Add one to connect an AI client.</div>';for(const a of snapshot.agents){const row=document.createElement("div");row.className="agent";const details=document.createElement("div");const name=document.createElement("b");name.textContent=a.name;const scope=document.createElement("div");scope.className="small";scope.textContent=`Access: ${({pterodactyl:"Pterodactyl only",command_center:"Command Centre only",both:"Both"})[a.accessScope]||"Both"}`;details.append(name,scope);const revoke=document.createElement("button");revoke.className="btn flat";revoke.textContent="Revoke";revoke.onclick=async()=>{if(!confirm(`Revoke ${a.name}?`))return;try{await api(`/api/agents/${a.id}`,{method:"DELETE"});await refresh();}catch(e){alert(e.message);}};row.append(details,revoke);host.append(row);}$("peerCount").textContent=snapshot.agents.length;}
-async function refresh(){projects=await api("/api/projects");if(!activeProject||!projects.some(p=>p.id===activeProject))activeProject=projects[0]?.id||"";renderProjects();if(activeProject){await api(`/api/projects/${activeProject}/activate`,{method:"POST",body:"{}"});snapshot=await api(`/api/projects/${activeProject}/snapshot`);renderMessages();renderActivity();renderTasks();renderReports();renderAgents();renderFiles();}else{snapshot={messages:[],tasks:[],reports:[],activity:[],agents:[],files:[]};renderMessages();renderActivity();renderTasks();renderReports();renderAgents();renderFiles();}providers=await api("/api/providers");renderProviders();}
-$("loginForm").addEventListener("submit",async e=>{e.preventDefault();token=$("token").value.trim();$("loginError").textContent="Connecting…";try{await refresh();$("token").value="";$("login").style.display="none";$("app").hidden=false;$("connection").textContent="CONNECTED";$("connection").style.color="var(--green)";$("who").textContent="Workspace operator";$("mcpUrl").textContent=`${location.origin}/mcp`;setInterval(()=>{if(token)refresh().catch(()=>{});},7000);}catch(e){token="";$("loginError").textContent=e.message;}});
-$("logout").onclick=()=>{token="";$("app").hidden=true;$("login").style.display="grid";$("connection").textContent="OFFLINE";$("who").textContent="Not connected";};
+function renderProviders(quiet){const host=$("providerList"),select=$("chatProvider"),prev=select.value;host.replaceChildren();select.replaceChildren();for(const p of providers){if(p.configured){const opt=document.createElement("option");opt.value=p.provider;opt.textContent=`${p.name||p.provider.toUpperCase()} · ${p.model}`;select.append(opt);}const row=document.createElement("div");row.className="provider";const dot=document.createElement("i");dot.className=`sdot${p.configured?" on":""}`;const info=document.createElement("div");info.className="pinfo";const name=document.createElement("b");name.textContent=p.name||p.provider.toUpperCase();const state=document.createElement("small");state.className=`status${p.configured?" on":""}`;state.textContent=p.configured?p.model:"Not connected";info.append(name,state);row.append(dot,info);if(p.provider.startsWith("router_")){const del=document.createElement("button");del.type="button";del.className="btn flat sm";del.textContent="Remove";del.onclick=async()=>{if(!confirm(`Remove ${p.name||"this router"}?`))return;try{await api(`/api/providers/${p.provider}`,{method:"DELETE"});await refresh();}catch(e){toast(e.message,"error");}};row.append(del);}host.append(row);}if(!providers.some(p=>p.configured))host.append(emptyState("plug","No model connected","Add an API key below to enable live AI replies."));$("chatProvider").disabled=!providers.some(p=>p.configured);if(prev&&[...select.options].some(o=>o.value===prev))select.value=prev;else if(select.options.length)select.value=providers.find(p=>p.configured)?.provider||"";if(quiet&&$("providerDetails").open)return;const nameSelect=$("providerName"),selected=nameSelect.value;nameSelect.replaceChildren();for(const p of providers){const opt=document.createElement("option");opt.value=p.provider;opt.textContent=p.name||p.provider.toUpperCase();nameSelect.append(opt);}const add=document.createElement("option");add.value="router_new";add.textContent="＋ Add OpenAI-compatible router";nameSelect.append(add);nameSelect.value=providers.some(p=>p.provider===selected)?selected:(providers.find(p=>p.provider==="openai")?.provider||"openai");syncProviderForm();}
+function renderAgents(){const host=$("agentList");$("peerCount").textContent=snapshot.agents.length;if(same(host,snapshot.agents))return;host.replaceChildren();if(!snapshot.agents.length)host.append(emptyState("users","No peers yet","Add an AI to give it an MCP token."));for(const a of snapshot.agents){const row=document.createElement("div");row.className="agent";const info=document.createElement("div");info.className="agentinfo";const name=document.createElement("b");name.textContent=a.name;const [label,tone]=SCOPES[a.accessScope]||SCOPES.both;const scope=document.createElement("span");scope.className=`pill ${tone}`;scope.textContent=label;scope.title=`Access: ${label}`;info.append(name,scope);const revoke=document.createElement("button");revoke.type="button";revoke.className="btn flat sm";revoke.textContent="Revoke";revoke.onclick=async()=>{if(!confirm(`Revoke ${a.name}?`))return;try{await api(`/api/agents/${a.id}`,{method:"DELETE"});await refresh();}catch(e){toast(e.message,"error");}};row.append(avatar(a.name),info,revoke);host.append(row);}}
+async function refresh(quiet){projects=await api("/api/projects");if(!activeProject||!projects.some(p=>p.id===activeProject))activeProject=projects[0]?.id||"";renderProjects();if(activeProject){await api(`/api/projects/${activeProject}/activate`,{method:"POST",body:"{}"});snapshot=await api(`/api/projects/${activeProject}/snapshot`);}else{snapshot={messages:[],tasks:[],reports:[],activity:[],agents:[],files:[]};}renderMessages();renderActivity();renderTasks();renderReports();renderAgents();renderFiles();providers=await api("/api/providers");renderProviders(quiet);}
+$("loginForm").addEventListener("submit",async e=>{e.preventDefault();token=$("token").value.trim();$("loginError").classList.remove("bad");$("loginError").textContent="Connecting…";try{await refresh();$("token").value="";$("login").style.display="none";$("app").hidden=false;setConn("on");$("who").textContent="Workspace operator";$("mcpUrl").textContent=`${location.origin}/mcp`;clearInterval(poll);poll=setInterval(()=>{if(token)refresh(true).then(()=>setConn("on")).catch(()=>setConn("warn"));},7000);}catch(e){token="";$("loginError").classList.add("bad");$("loginError").textContent=e.message;}});
+$("logout").onclick=()=>{token="";clearInterval(poll);$("app").hidden=true;$("login").style.display="grid";setConn("off");$("who").textContent="Not connected";$("token").focus();};
 $("projectSelect").onchange=async()=>{activeProject=$("projectSelect").value;await refresh();};
-$("newProject").onclick=async()=>{const name=prompt("Project name:");if(!name?.trim())return;const description=prompt("Project description (optional):")||"";try{const p=await api("/api/projects",{method:"POST",body:JSON.stringify({name,description})});activeProject=p.id;await refresh();}catch(e){alert(e.message);}};
+$("newProject").onclick=async()=>{const name=prompt("Project name:");if(!name?.trim())return;const description=prompt("Project description (optional):")||"";try{const p=await api("/api/projects",{method:"POST",body:JSON.stringify({name,description})});activeProject=p.id;await refresh();}catch(e){toast(e.message,"error");}};
 $("providerName").onchange=syncProviderForm;
-$("saveProvider").onclick=async()=>{const provider=$("providerName").value;try{let saved;if(provider==="router_new"){saved=await api("/api/providers/routers",{method:"POST",body:JSON.stringify({name:$("providerRouterName").value,baseUrl:$("providerRouterBase").value,model:$("providerModel").value,apiKey:$("providerKey").value})});}else{saved=await api(`/api/providers/${provider}`,{method:"PUT",body:JSON.stringify({name:$("providerRouterName").value,baseUrl:$("providerRouterBase").value,model:$("providerModel").value||undefined,apiKey:$("providerKey").value})});}$("providerKey").value="";await refresh();if(saved.provider){$("providerName").value=saved.provider;syncProviderForm();}alert(`${saved.name||provider} connection saved. The key is encrypted and won't be displayed again.`);}catch(e){alert(e.message);}};
-$("testProvider").onclick=async()=>{try{const p=$("providerName").value;const r=await api(`/api/providers/${p}/test`,{method:"POST",body:"{}"});alert(`${p} connection works: ${r.response}`);}catch(e){alert(e.message);}};
-$("addAgent").onclick=()=>{const box=document.createElement("div");const nameField=document.createElement("div");nameField.className="field";const nameLabel=document.createElement("label");nameLabel.textContent="AI NAME";const nameInput=document.createElement("input");nameInput.type="text";nameInput.maxLength=80;nameInput.placeholder="e.g. Claude, OpenHands, DeepSeek";nameField.append(nameLabel,nameInput);const scopeField=document.createElement("div");scopeField.className="field";const scopeLabel=document.createElement("label");scopeLabel.textContent="ACCESS TYPE";const scopeSelect=document.createElement("select");for(const [value,label] of [["pterodactyl","Pterodactyl only"],["command_center","Command Centre only"],["both","Both"]]){const option=document.createElement("option");option.value=value;option.textContent=label;scopeSelect.append(option);}scopeSelect.value="both";scopeField.append(scopeLabel,scopeSelect);const hint=document.createElement("p");hint.className="small";hint.textContent="All three choices use the same MCP URL. The peer's token determines which tools the AI can see.";const create=document.createElement("button");create.className="btn primary";create.textContent="Create AI connection";create.onclick=async()=>{if(!nameInput.value.trim()){nameInput.focus();return;}create.disabled=true;try{const r=await api("/api/agents",{method:"POST",body:JSON.stringify({name:nameInput.value.trim(),accessScope:scopeSelect.value})});const done=document.createElement("div");const p=document.createElement("p");p.className="small";p.textContent=`Copy this one-time token into the AI client as its Bearer token. Access: ${{pterodactyl:"Pterodactyl only",command_center:"Command Centre only",both:"Both"}[r.agent.accessScope]}. MCP URL: ${location.origin}/mcp`;const v=document.createElement("div");v.className="token";v.textContent=r.token;done.append(p,v);showModal(`${r.agent.name} added`,done,r.token);await refresh();}catch(e){alert(e.message);create.disabled=false;}};box.append(nameField,scopeField,hint,create);showModal("Add AI connection",box);nameInput.focus();};
-$("copyMcp").onclick=async()=>{await navigator.clipboard.writeText(`${location.origin}/mcp`);$("copyMcp").textContent="Copied";};
-$("chatForm").addEventListener("submit",async e=>{e.preventDefault();if(!activeProject)return;const body=$("chatInput").value.trim();if(!body)return;$("send").disabled=true;$("busy").textContent="Sending request to the provider team…";try{const r=await api(`/api/projects/${activeProject}/chat`,{method:"POST",body:JSON.stringify({body,provider:$("chatProvider").value,mode:$("chatMode").value})});$("chatInput").value="";$("busy").textContent=r.report?"Final report published to this project.":"Responses added to the project room.";await refresh();}catch(e){$("busy").textContent=e.message;}finally{$("send").disabled=false;}});
-$("addTask").onclick=async()=>{if(!activeProject)return;const title=prompt("Task title:");if(!title?.trim())return;const description=prompt("Task description:")||"";try{await api(`/api/projects/${activeProject}/tasks`,{method:"POST",body:JSON.stringify({title,description})});await refresh();}catch(e){alert(e.message);}};
-$("uploadFile").onclick=()=>{if(activeProject)$("filePicker").click();};$("filePicker").onchange=async()=>{const file=$("filePicker").files?.[0];if(!file)return;if(file.size>5*1024*1024){alert("Maximum file size is 5 MiB.");$("filePicker").value="";return;}try{const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error("Could not read file."));reader.readAsDataURL(file);});await api(`/api/projects/${activeProject}/files`,{method:"POST",body:JSON.stringify({filename:file.name,contentType:file.type||"application/octet-stream",base64:String(data).split(",")[1]})});await refresh();}catch(e){alert(e.message);}finally{$("filePicker").value="";}};
-$("modalClose").onclick=()=>{$("modal").style.display="none";$ ("modalCopy").textContent="Copy token";};
+$("saveProvider").onclick=async()=>{const provider=$("providerName").value;try{let saved;if(provider==="router_new"){saved=await api("/api/providers/routers",{method:"POST",body:JSON.stringify({name:$("providerRouterName").value,baseUrl:$("providerRouterBase").value,model:$("providerModel").value,apiKey:$("providerKey").value})});}else{saved=await api(`/api/providers/${provider}`,{method:"PUT",body:JSON.stringify({name:$("providerRouterName").value,baseUrl:$("providerRouterBase").value,model:$("providerModel").value||undefined,apiKey:$("providerKey").value})});}$("providerKey").value="";await refresh();if(saved.provider){$("providerName").value=saved.provider;syncProviderForm();}toast(`${saved.name||provider} saved. The key is encrypted and will not be shown again.`,"ok");}catch(e){toast(e.message,"error");}};
+$("testProvider").onclick=async()=>{try{const p=$("providerName").value;const r=await api(`/api/providers/${p}/test`,{method:"POST",body:"{}"});toast(`${p} connection works: ${r.response}`,"ok");}catch(e){toast(e.message,"error");}};
+$("addAgent").onclick=()=>{const box=document.createElement("div");const nameField=document.createElement("div");nameField.className="field";const nameLabel=document.createElement("label");nameLabel.textContent="AI NAME";const nameInput=document.createElement("input");nameInput.type="text";nameInput.maxLength=80;nameInput.placeholder="e.g. Claude, OpenHands, DeepSeek";nameField.append(nameLabel,nameInput);const scopeField=document.createElement("div");scopeField.className="field";const scopeLabel=document.createElement("label");scopeLabel.textContent="ACCESS TYPE";const scopeSelect=document.createElement("select");for(const [value,label] of [["pterodactyl","Pterodactyl only"],["command_center","Command Centre only"],["both","Both"]]){const option=document.createElement("option");option.value=value;option.textContent=label;scopeSelect.append(option);}scopeSelect.value="both";scopeField.append(scopeLabel,scopeSelect);const hint=document.createElement("p");hint.className="small";hint.textContent="All three choices use the same MCP URL. The peer's token determines which tools the AI can see.";const create=document.createElement("button");create.className="btn primary";create.textContent="Create AI connection";create.onclick=async()=>{if(!nameInput.value.trim()){nameInput.focus();return;}create.disabled=true;try{const r=await api("/api/agents",{method:"POST",body:JSON.stringify({name:nameInput.value.trim(),accessScope:scopeSelect.value})});const done=document.createElement("div");const p=document.createElement("p");p.className="small";p.textContent=`Copy this one-time token into the AI client as its Bearer token. Access: ${{pterodactyl:"Pterodactyl only",command_center:"Command Centre only",both:"Both"}[r.agent.accessScope]}. MCP URL: ${location.origin}/mcp`;const v=document.createElement("div");v.className="token";v.textContent=r.token;done.append(p,v);showModal(`${r.agent.name} added`,done,r.token);await refresh();}catch(e){toast(e.message,"error");create.disabled=false;}};box.append(nameField,scopeField,hint,create);showModal("Add AI connection",box);nameInput.focus();};
+$("copyMcp").onclick=async()=>{try{await navigator.clipboard.writeText(`${location.origin}/mcp`);toast("MCP URL copied","ok");}catch(e){toast("Could not copy the URL.","error");}};
+$("chatForm").addEventListener("submit",async e=>{e.preventDefault();if(!activeProject||$("send").disabled)return;const body=$("chatInput").value.trim();if(!body)return;$("send").disabled=true;$("busy").textContent="Sending request to the provider team…";try{const r=await api(`/api/projects/${activeProject}/chat`,{method:"POST",body:JSON.stringify({body,provider:$("chatProvider").value,mode:$("chatMode").value})});$("chatInput").value="";autosize();$("busy").textContent=r.report?"Final report published to this project.":"Responses added to the project room.";await refresh();}catch(e){$("busy").textContent=e.message;}finally{$("send").disabled=false;}});
+$("addTask").onclick=async()=>{if(!activeProject)return;const title=prompt("Task title:");if(!title?.trim())return;const description=prompt("Task description:")||"";try{await api(`/api/projects/${activeProject}/tasks`,{method:"POST",body:JSON.stringify({title,description})});await refresh();}catch(e){toast(e.message,"error");}};
+$("uploadFile").onclick=()=>{if(activeProject)$("filePicker").click();};$("filePicker").onchange=async()=>{const file=$("filePicker").files?.[0];if(!file)return;if(file.size>5*1024*1024){toast("Maximum file size is 5 MiB.","error");$("filePicker").value="";return;}try{const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error("Could not read file."));reader.readAsDataURL(file);});await api(`/api/projects/${activeProject}/files`,{method:"POST",body:JSON.stringify({filename:file.name,contentType:file.type||"application/octet-stream",base64:String(data).split(",")[1]})});await refresh();}catch(e){toast(e.message,"error");}finally{$("filePicker").value="";}};
+$("modalClose").onclick=closeModal;$("modal").addEventListener("click",e=>{if(e.target===$("modal"))closeModal();});document.addEventListener("keydown",e=>{if(e.key==="Escape"&&$("modal").style.display==="grid")closeModal();});$("chatInput").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();$("chatForm").requestSubmit();}});$("chatInput").addEventListener("input",autosize);$("token").focus();
 })();
 </script></body></html>
