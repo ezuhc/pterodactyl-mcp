@@ -261,14 +261,29 @@ async function startHttp() {
 
   if (commandCenterReady) app.use(commandCenterRouter);
 
-  app.post("/mcp", async (req: Request, res: Response) => {
+  // Chat-app connectors (ChatGPT, Claude.ai) cannot send a custom Authorization header.
+  // Opt in with MCP_ALLOW_URL_TOKEN=true to also accept the bearer token as /mcp/<token>.
+  const allowUrlToken = process.env.MCP_ALLOW_URL_TOKEN === "true";
+  const mcpPaths = allowUrlToken ? ["/mcp", "/mcp/:token"] : ["/mcp"];
+  // The endpoint is stateless (POST only). Answer probes for an SSE stream or session
+  // teardown with a clean 405 instead of an HTML 404 so MCP clients do not treat it as a failure.
+  const methodNotAllowed = (_req: Request, res: Response) => {
+    res.setHeader("Allow", "POST");
+    res.status(405).json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed. This MCP endpoint is stateless; use POST." }, id: null });
+  };
+  app.get(mcpPaths, methodNotAllowed);
+  app.delete(mcpPaths, methodNotAllowed);
+
+  app.post(mcpPaths, async (req: Request, res: Response) => {
     try {
       let identity;
       let accessScope: AccessScope = commandCenterReady ? "pterodactyl" : coordinator.enabled ? "both" : "pterodactyl";
       const authorization = req.header("authorization") ?? "";
       const match = authorization.match(/^Bearer\s+(.+)$/i);
-      if (match) {
-        const token = match[1].trim();
+      const urlToken = allowUrlToken && typeof req.params.token === "string" ? req.params.token.trim() : "";
+      const presentedToken = match ? match[1].trim() : urlToken;
+      if (presentedToken) {
+        const token = presentedToken;
         const commandIdentity = await authenticateCommandCenterToken(token);
         if (commandIdentity) {
           identity = { id: commandIdentity.id, name: commandIdentity.name, role: commandIdentity.role === "owner" ? "owner" as const : "peer" as const };
