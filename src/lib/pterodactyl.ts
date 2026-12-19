@@ -80,6 +80,19 @@ export interface PterodactylConfig {
 
 // ── Base HTTP client ─────────────────────────────────────────────────
 
+// A panel that accepts the connection but never answers would otherwise hang the MCP call forever.
+const PANEL_TIMEOUT_MS = Math.max(1000, Number(process.env.PTERODACTYL_TIMEOUT_MS) || 30000);
+async function timedFetch(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(PANEL_TIMEOUT_MS) });
+  } catch (error) {
+    if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+      throw new Error(`The Pterodactyl panel did not respond within ${Math.round(PANEL_TIMEOUT_MS / 1000)} seconds.`);
+    }
+    throw error;
+  }
+}
+
 type QueryParams = Record<string, string | number | boolean | undefined>;
 
 class HttpClient {
@@ -112,7 +125,7 @@ class HttpClient {
       headers["Content-Type"] = "application/json";
     }
 
-    const res = await fetch(url.toString(), {
+    const res = await timedFetch(url.toString(), {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -155,7 +168,7 @@ class HttpClient {
       }
     }
 
-    const res = await fetch(url.toString(), {
+    const res = await timedFetch(url.toString(), {
       method: "POST",
       headers: {
         Authorization: `Bearer ${this.apiKey}`,

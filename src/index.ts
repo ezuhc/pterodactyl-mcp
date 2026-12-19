@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import "dotenv/config";
-import express, { Request, Response } from "express";
+import express, { NextFunction, Request, Response } from "express";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -14,6 +14,12 @@ import { withAgentAuthorization } from "./lib/agent-authorization.js";
 import { registerTools } from "./tools/index.js";
 import { registerAgentTools } from "./tools/agents.js";
 import { authenticateCommandCenterToken, commandCenterHealth, commandCenterRouter, initializeCommandCenter, isCommandCenterConfigured, recordToolActivity, registerCommandCenterTools } from "./command-center.js";
+
+// A rejected promise that nobody awaited (for example a database blip inside a request handler)
+// must never take the whole server, and with it the Pterodactyl tools, down.
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled promise rejection (server kept running):", reason instanceof Error ? reason.stack ?? reason.message : reason);
+});
 
 const transportMode = process.argv.includes("--stdio") ? "stdio" : "http";
 
@@ -286,7 +292,7 @@ async function startHttp() {
         const token = presentedToken;
         const commandIdentity = await authenticateCommandCenterToken(token);
         if (commandIdentity) {
-          identity = { id: commandIdentity.id, name: commandIdentity.name, role: commandIdentity.role === "owner" ? "owner" as const : "peer" as const };
+          identity = { id: commandIdentity.id, name: commandIdentity.name, role: commandIdentity.role === "owner" ? "owner" as const : "peer" as const, accessScope: commandIdentity.accessScope };
           accessScope = commandIdentity.accessScope;
         } else if (coordinator.enabled) {
           identity = await coordinator.authenticate(token);
@@ -327,15 +333,36 @@ async function startHttp() {
       if (commandCenterReady) await commandCenterHealth();
       res.json({ status: "ok", configured_panels: registry.panelCount });
     } catch {
-      res.status(503).json({ status: "error", configured_panels: registry.panelCount });
+      // The Pterodactyl tools and the owner token do not need the database, so a database outage must not
+      // make the host restart the whole service. Report it, but stay "up".
+      res.json({ status: "degraded", database: "unreachable", configured_panels: registry.panelCount });
     }
   });
 
+  // Last in the chain: malformed JSON, oversized bodies and other thrown errors answer with JSON, not an HTML stack page.
+  app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (res.headersSent) return;
+    const status = typeof (error as { status?: unknown })?.status === "number" ? (error as { status: number }).status : 500;
+    const safeStatus = status >= 400 && status < 600 ? status : 500;
+    if (safeStatus >= 500) console.error("Unhandled request error:", error);
+    res.status(safeStatus).json({ error: safeStatus === 413 ? "The request body is too large." : safeStatus < 500 ? "The request could not be read." : "Internal server error." });
+  });
+
   const port = getPort();
-  app.listen(port, () => {
+  const server = app.listen(port, () => {
     console.log(`Pterodactyl MCP + EzUHC Command Centre listening on http://localhost:${port}`);
     console.log("Dashboard: /dashboard · shared MCP: /mcp");
   });
+
+  // Render sends SIGTERM on every deploy: let running requests finish instead of cutting them off.
+  const shutdown = (signal: string) => {
+    console.log(`${signal} received: finishing in-flight requests before exit.`);
+    server.close(() => process.exit(0));
+    if (typeof server.closeIdleConnections === "function") server.closeIdleConnections();
+    setTimeout(() => process.exit(0), 20000).unref();
+  };
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
+  process.once("SIGINT", () => shutdown("SIGINT"));
 }
 
 if (transportMode === "stdio") startStdio().catch((error) => { console.error("MCP startup failed:", error); process.exit(1); });
