@@ -12,3 +12,8 @@ export function parseAccessScope(value: unknown, fallback: AccessScope = "both")
 export function hasAccess(scope: AccessScope, capability: AccessCapability): boolean {
   return scope === "both" || scope === capability;
 }
+
+/** True when `requested` grants nothing beyond what `allowed` already has. */
+export function isScopeWithin(requested: AccessScope, allowed: AccessScope): boolean {
+  return allowed === "both" || requested === allowed;
+}
