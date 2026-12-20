@@ -12,7 +12,7 @@ export function registerAdminTools(
   server.tool(
     "admin_list_users",
     "List all panel users (admin)",
-    { page: z.number().optional(), per_page: z.number().optional() },
+    { page: z.number().int().min(1).max(1000).optional(), per_page: z.number().int().min(1).max(1000).optional() },
     async (params) => {
       try {
         return json(attrsList(await ptero.application.listUsers(params)));
@@ -25,7 +25,7 @@ export function registerAdminTools(
   server.tool(
     "admin_get_user",
     "Get a panel user by ID (admin)",
-    { id: z.number().describe("User ID") },
+    { id: z.number().int().describe("User ID") },
     async ({ id }) => {
       try {
         return json(attrs(await ptero.application.getUser(id)));
@@ -61,7 +61,7 @@ export function registerAdminTools(
     "admin_update_user",
     "Update an existing panel user (admin)",
     {
-      id: z.number().describe("User ID"),
+      id: z.number().int().describe("User ID"),
       email: z.string().optional(),
       username: z.string().optional(),
       first_name: z.string().optional(),
@@ -83,7 +83,7 @@ export function registerAdminTools(
   server.tool(
     "admin_delete_user",
     "Delete a panel user (admin)",
-    { id: z.number().describe("User ID") },
+    { id: z.number().int().describe("User ID") },
     async ({ id }) => {
       try {
         await ptero.application.deleteUser(id);
@@ -99,7 +99,7 @@ export function registerAdminTools(
   server.tool(
     "admin_list_nodes",
     "List all nodes (admin)",
-    { page: z.number().optional(), per_page: z.number().optional() },
+    { page: z.number().int().min(1).max(1000).optional(), per_page: z.number().int().min(1).max(1000).optional() },
     async (params) => {
       try {
         return json(attrsList(await ptero.application.listNodes(params)));
@@ -112,7 +112,7 @@ export function registerAdminTools(
   server.tool(
     "admin_get_node",
     "Get a node by ID (admin)",
-    { id: z.number().describe("Node ID") },
+    { id: z.number().int().describe("Node ID") },
     async ({ id }) => {
       try {
         return json(attrs(await ptero.application.getNode(id)));
@@ -127,16 +127,16 @@ export function registerAdminTools(
     "Create a new node (admin)",
     {
       name: z.string(),
-      location_id: z.number(),
+      location_id: z.number().int(),
       fqdn: z.string(),
       scheme: z.enum(["http", "https"]),
-      memory: z.number().describe("Total memory in MB"),
-      memory_overallocate: z.number(),
-      disk: z.number().describe("Total disk in MB"),
-      disk_overallocate: z.number(),
-      upload_size: z.number().describe("Max upload size in MB"),
-      daemon_sftp: z.number().describe("SFTP port"),
-      daemon_listen: z.number().describe("Daemon port"),
+      memory: z.number().int().describe("Total memory in MB"),
+      memory_overallocate: z.number().int(),
+      disk: z.number().int().describe("Total disk in MB"),
+      disk_overallocate: z.number().int(),
+      upload_size: z.number().int().describe("Max upload size in MB"),
+      daemon_sftp: z.number().int().describe("SFTP port"),
+      daemon_listen: z.number().int().describe("Daemon port"),
       daemon_base: z.string().optional(),
       description: z.string().optional(),
       public: z.boolean().optional(),
@@ -156,18 +156,18 @@ export function registerAdminTools(
     "admin_update_node",
     "Update a node (admin)",
     {
-      id: z.number().describe("Node ID"),
+      id: z.number().int().describe("Node ID"),
       name: z.string().optional(),
-      location_id: z.number().optional(),
+      location_id: z.number().int().optional(),
       fqdn: z.string().optional(),
       scheme: z.enum(["http", "https"]).optional(),
-      memory: z.number().optional(),
-      memory_overallocate: z.number().optional(),
-      disk: z.number().optional(),
-      disk_overallocate: z.number().optional(),
-      upload_size: z.number().optional(),
-      daemon_sftp: z.number().optional(),
-      daemon_listen: z.number().optional(),
+      memory: z.number().int().optional(),
+      memory_overallocate: z.number().int().optional(),
+      disk: z.number().int().optional(),
+      disk_overallocate: z.number().int().optional(),
+      upload_size: z.number().int().optional(),
+      daemon_sftp: z.number().int().optional(),
+      daemon_listen: z.number().int().optional(),
       description: z.string().optional(),
       public: z.boolean().optional(),
       behind_proxy: z.boolean().optional(),
@@ -185,7 +185,7 @@ export function registerAdminTools(
   server.tool(
     "admin_delete_node",
     "Delete a node (admin)",
-    { id: z.number().describe("Node ID") },
+    { id: z.number().int().describe("Node ID") },
     async ({ id }) => {
       try {
         await ptero.application.deleteNode(id);
@@ -198,11 +198,20 @@ export function registerAdminTools(
 
   server.tool(
     "admin_get_node_config",
-    "Get Wings configuration for a node (admin)",
-    { id: z.number().describe("Node ID") },
+    "Get Wings configuration for a node (admin). The node token is redacted; it impersonates the node to the panel.",
+    { id: z.number().int().describe("Node ID") },
     async ({ id }) => {
       try {
-        return json(await ptero.application.getNodeConfiguration(id));
+        const config = await ptero.application.getNodeConfiguration(id) as unknown as Record<string, unknown>;
+        const redact = (value: unknown): unknown => {
+          if (Array.isArray(value)) return value.map(redact);
+          if (value && typeof value === "object") {
+            return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) =>
+              [k, /^(token|token_id|secret|password)$/i.test(k) ? "[REDACTED]" : redact(v)]));
+          }
+          return value;
+        };
+        return json(redact(config));
       } catch (e) {
         return error(e);
       }
@@ -215,9 +224,9 @@ export function registerAdminTools(
     "admin_list_allocations",
     "List allocations for a node (admin)",
     {
-      node_id: z.number().describe("Node ID"),
-      page: z.number().optional(),
-      per_page: z.number().optional(),
+      node_id: z.number().int().describe("Node ID"),
+      page: z.number().int().min(1).max(1000).optional(),
+      per_page: z.number().int().min(1).max(1000).optional(),
     },
     async ({ node_id, ...query }) => {
       try {
@@ -234,7 +243,7 @@ export function registerAdminTools(
     "admin_create_allocation",
     "Create allocation(s) on a node (admin)",
     {
-      node_id: z.number().describe("Node ID"),
+      node_id: z.number().int().describe("Node ID"),
       ip: z.string().describe("IP address to bind"),
       ports: z.array(z.string()).describe('Port ranges, e.g. ["25565", "25570-25580"]'),
       alias: z.string().optional(),
@@ -253,8 +262,8 @@ export function registerAdminTools(
     "admin_delete_allocation",
     "Delete an allocation from a node (admin)",
     {
-      node_id: z.number().describe("Node ID"),
-      allocation_id: z.number().describe("Allocation ID"),
+      node_id: z.number().int().describe("Node ID"),
+      allocation_id: z.number().int().describe("Allocation ID"),
     },
     async ({ node_id, allocation_id }) => {
       try {
@@ -271,7 +280,7 @@ export function registerAdminTools(
   server.tool(
     "admin_list_locations",
     "List all locations (admin)",
-    { page: z.number().optional(), per_page: z.number().optional() },
+    { page: z.number().int().min(1).max(1000).optional(), per_page: z.number().int().min(1).max(1000).optional() },
     async (params) => {
       try {
         return json(attrsList(await ptero.application.listLocations(params)));
@@ -284,7 +293,7 @@ export function registerAdminTools(
   server.tool(
     "admin_get_location",
     "Get a location by ID (admin)",
-    { id: z.number().describe("Location ID") },
+    { id: z.number().int().describe("Location ID") },
     async ({ id }) => {
       try {
         return json(attrs(await ptero.application.getLocation(id)));
@@ -314,7 +323,7 @@ export function registerAdminTools(
     "admin_update_location",
     "Update a location (admin)",
     {
-      id: z.number().describe("Location ID"),
+      id: z.number().int().describe("Location ID"),
       short: z.string().optional(),
       long: z.string().optional(),
     },
@@ -330,7 +339,7 @@ export function registerAdminTools(
   server.tool(
     "admin_delete_location",
     "Delete a location (admin)",
-    { id: z.number().describe("Location ID") },
+    { id: z.number().int().describe("Location ID") },
     async ({ id }) => {
       try {
         await ptero.application.deleteLocation(id);
@@ -346,7 +355,7 @@ export function registerAdminTools(
   server.tool(
     "admin_list_servers",
     "List all servers across the panel (admin)",
-    { page: z.number().optional(), per_page: z.number().optional() },
+    { page: z.number().int().min(1).max(1000).optional(), per_page: z.number().int().min(1).max(1000).optional() },
     async (params) => {
       try {
         return json(attrsList(await ptero.application.listServers(params)));
@@ -359,7 +368,7 @@ export function registerAdminTools(
   server.tool(
     "admin_get_server",
     "Get full server details by internal ID (admin)",
-    { id: z.number().describe("Server internal ID") },
+    { id: z.number().int().describe("Server internal ID") },
     async ({ id }) => {
       try {
         return json(attrs(await ptero.application.getServer(id)));
@@ -374,28 +383,28 @@ export function registerAdminTools(
     "Create a new game server (admin)",
     {
       name: z.string(),
-      user: z.number().describe("Owner user ID"),
-      egg: z.number().describe("Egg ID"),
+      user: z.number().int().describe("Owner user ID"),
+      egg: z.number().int().describe("Egg ID"),
       docker_image: z.string(),
       startup: z.string().describe("Startup command"),
       environment: z
         .record(z.string(), z.string())
         .describe("Environment variables required by the egg"),
       limits: z.object({
-        memory: z.number().describe("MB"),
-        swap: z.number().describe("MB, -1 for unlimited"),
-        disk: z.number().describe("MB"),
-        io: z.number().describe("IO weight 10-1000"),
-        cpu: z.number().describe("Percentage, 0 for unlimited"),
+        memory: z.number().int().describe("MB"),
+        swap: z.number().int().describe("MB, -1 for unlimited"),
+        disk: z.number().int().describe("MB"),
+        io: z.number().int().describe("IO weight 10-1000"),
+        cpu: z.number().int().describe("Percentage, 0 for unlimited"),
       }),
       feature_limits: z.object({
-        databases: z.number(),
-        allocations: z.number(),
-        backups: z.number(),
+        databases: z.number().int(),
+        allocations: z.number().int(),
+        backups: z.number().int(),
       }),
       allocation: z.object({
-        default: z.number().describe("Default allocation ID"),
-        additional: z.array(z.number()).optional(),
+        default: z.number().int().describe("Default allocation ID"),
+        additional: z.array(z.number().int()).optional(),
       }),
       description: z.string().optional(),
       external_id: z.string().optional(),
@@ -416,9 +425,9 @@ export function registerAdminTools(
     "admin_update_server_details",
     "Update server name/owner/description (admin)",
     {
-      id: z.number().describe("Server internal ID"),
+      id: z.number().int().describe("Server internal ID"),
       name: z.string().optional(),
-      user: z.number().optional().describe("New owner user ID"),
+      user: z.number().int().optional().describe("New owner user ID"),
       external_id: z.string().optional(),
       description: z.string().optional(),
     },
@@ -437,19 +446,19 @@ export function registerAdminTools(
     "admin_update_server_build",
     "Update server resource limits and allocation (admin)",
     {
-      id: z.number().describe("Server internal ID"),
-      allocation: z.number().optional().describe("Default allocation ID"),
-      memory: z.number().optional().describe("MB"),
-      swap: z.number().optional().describe("MB"),
-      disk: z.number().optional().describe("MB"),
-      io: z.number().optional(),
-      cpu: z.number().optional(),
+      id: z.number().int().describe("Server internal ID"),
+      allocation: z.number().int().optional().describe("Default allocation ID"),
+      memory: z.number().int().optional().describe("MB"),
+      swap: z.number().int().optional().describe("MB"),
+      disk: z.number().int().optional().describe("MB"),
+      io: z.number().int().optional(),
+      cpu: z.number().int().optional(),
       threads: z.string().nullable().optional().describe("CPU threads pinning"),
       feature_limits: z
         .object({
-          databases: z.number().optional(),
-          allocations: z.number().optional(),
-          backups: z.number().optional(),
+          databases: z.number().int().optional(),
+          allocations: z.number().int().optional(),
+          backups: z.number().int().optional(),
         })
         .optional(),
       oom_disabled: z.boolean().optional(),
@@ -469,10 +478,10 @@ export function registerAdminTools(
     "admin_update_server_startup",
     "Update server startup command, egg, or image (admin)",
     {
-      id: z.number().describe("Server internal ID"),
+      id: z.number().int().describe("Server internal ID"),
       startup: z.string().optional(),
       environment: z.record(z.string(), z.string()).optional(),
-      egg: z.number().optional(),
+      egg: z.number().int().optional(),
       image: z.string().optional(),
       skip_scripts: z.boolean().optional(),
     },
@@ -490,7 +499,7 @@ export function registerAdminTools(
   server.tool(
     "admin_suspend_server",
     "Suspend a server (admin)",
-    { id: z.number().describe("Server internal ID") },
+    { id: z.number().int().describe("Server internal ID") },
     async ({ id }) => {
       try {
         await ptero.application.suspendServer(id);
@@ -504,7 +513,7 @@ export function registerAdminTools(
   server.tool(
     "admin_unsuspend_server",
     "Unsuspend a server (admin)",
-    { id: z.number().describe("Server internal ID") },
+    { id: z.number().int().describe("Server internal ID") },
     async ({ id }) => {
       try {
         await ptero.application.unsuspendServer(id);
@@ -518,7 +527,7 @@ export function registerAdminTools(
   server.tool(
     "admin_reinstall_server",
     "Reinstall a server (admin)",
-    { id: z.number().describe("Server internal ID") },
+    { id: z.number().int().describe("Server internal ID") },
     async ({ id }) => {
       try {
         await ptero.application.reinstallServer(id);
@@ -533,7 +542,7 @@ export function registerAdminTools(
     "admin_delete_server",
     "Delete a server (admin). Use force=true to skip Wings confirmation.",
     {
-      id: z.number().describe("Server internal ID"),
+      id: z.number().int().describe("Server internal ID"),
       force: z.boolean().optional().describe("Force delete"),
     },
     async ({ id, force }) => {
@@ -551,7 +560,7 @@ export function registerAdminTools(
   server.tool(
     "admin_list_server_databases",
     "List databases for a server (admin)",
-    { server_id: z.number().describe("Server internal ID") },
+    { server_id: z.number().int().describe("Server internal ID") },
     async ({ server_id }) => {
       try {
         return json(
@@ -567,10 +576,10 @@ export function registerAdminTools(
     "admin_create_server_database",
     "Create a database for a server (admin)",
     {
-      server_id: z.number().describe("Server internal ID"),
+      server_id: z.number().int().describe("Server internal ID"),
       database: z.string().describe("Database name"),
       remote: z.string().describe("Remote connection string, e.g. %"),
-      host: z.number().describe("Database host ID"),
+      host: z.number().int().describe("Database host ID"),
     },
     async ({ server_id, ...params }) => {
       try {
@@ -587,8 +596,8 @@ export function registerAdminTools(
     "admin_delete_server_database",
     "Delete a database from a server (admin)",
     {
-      server_id: z.number().describe("Server internal ID"),
-      database_id: z.number().describe("Database ID"),
+      server_id: z.number().int().describe("Server internal ID"),
+      database_id: z.number().int().describe("Database ID"),
     },
     async ({ server_id, database_id }) => {
       try {
@@ -605,7 +614,7 @@ export function registerAdminTools(
   server.tool(
     "admin_list_nests",
     "List all nests (server type categories) (admin)",
-    { page: z.number().optional(), per_page: z.number().optional() },
+    { page: z.number().int().min(1).max(1000).optional(), per_page: z.number().int().min(1).max(1000).optional() },
     async (params) => {
       try {
         return json(attrsList(await ptero.application.listNests(params)));
@@ -618,7 +627,7 @@ export function registerAdminTools(
   server.tool(
     "admin_get_nest",
     "Get a nest by ID (admin)",
-    { id: z.number().describe("Nest ID") },
+    { id: z.number().int().describe("Nest ID") },
     async ({ id }) => {
       try {
         return json(attrs(await ptero.application.getNest(id)));
@@ -632,9 +641,9 @@ export function registerAdminTools(
     "admin_list_eggs",
     "List eggs in a nest (admin)",
     {
-      nest_id: z.number().describe("Nest ID"),
-      page: z.number().optional(),
-      per_page: z.number().optional(),
+      nest_id: z.number().int().describe("Nest ID"),
+      page: z.number().int().min(1).max(1000).optional(),
+      per_page: z.number().int().min(1).max(1000).optional(),
     },
     async ({ nest_id, ...query }) => {
       try {
@@ -649,8 +658,8 @@ export function registerAdminTools(
     "admin_get_egg",
     "Get an egg by ID (admin)",
     {
-      nest_id: z.number().describe("Nest ID"),
-      egg_id: z.number().describe("Egg ID"),
+      nest_id: z.number().int().describe("Nest ID"),
+      egg_id: z.number().int().describe("Egg ID"),
     },
     async ({ nest_id, egg_id }) => {
       try {

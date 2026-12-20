@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { AgentIdentity, AgentRole } from "./agent-context.js";
 
@@ -58,7 +58,9 @@ export class AgentCoordinator {
     if (this.bootstrapToken && this.bootstrapToken.length < 32) {
       throw new Error("MCP_BOOTSTRAP_TOKEN must be at least 32 characters when multi-agent authentication is enabled.");
     }
-    this.ready = this.load();
+    // Disabled (integrated Command Centre) deployments must not create or
+    // chmod directories they never use.
+    this.ready = this.enabled ? this.load() : Promise.resolve();
   }
 
   private async load() {
@@ -95,7 +97,14 @@ export class AgentCoordinator {
         nextEventSeq: Number.isSafeInteger(parsed.nextEventSeq) ? Number(parsed.nextEventSeq) : 1,
       };
       const highestSeq = this.store.activity.reduce((max, event) => Math.max(max, event.seq), 0);
-      this.store.nextEventSeq = Math.max(this.store.nextEventSeq, highestSeq + 1);
+      this.store.nextEventSeq = Math.max(1, this.store.nextEventSeq, highestSeq + 1);
+      // Sweep blobs orphaned by a crash between blob write and manifest commit.
+      try {
+        const known = new Set(this.store.files.map((file) => `${file.id}.bin`));
+        for (const entry of await readdir(this.filesDirectory)) {
+          if (entry.endsWith(".bin") && !known.has(entry)) await rm(join(this.filesDirectory, entry), { force: true });
+        }
+      } catch { /* sweep is best-effort */ }
       if (parsed.version !== 3) await this.persist();
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -106,7 +115,7 @@ export class AgentCoordinator {
   private async persist() {
     const temporary = `${this.file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
     try {
-      await writeFile(temporary, JSON.stringify(this.store, null, 2), { mode: 0o600, flag: "wx" });
+      await writeFile(temporary, JSON.stringify(this.store), { mode: 0o600, flag: "wx" });
       await chmod(temporary, 0o600);
       // Set permissions before the atomic rename: no post-commit operation may
       // fail and leave memory rolled back while the new manifest is on disk.
@@ -269,7 +278,11 @@ export class AgentCoordinator {
 
   async activityHistory(afterSeq = 0, limit = 200) {
     await this.ready;
-    return this.store.activity.filter((event) => event.seq > afterSeq).slice(-Math.min(Math.max(limit, 1), 1000));
+    const capped = Math.min(Math.max(limit, 1), 1000);
+    const matching = this.store.activity.filter((event) => event.seq > afterSeq);
+    // Paging forward from a cursor must return the NEXT page, not the newest
+    // one (which silently skipped the middle). No cursor = latest page.
+    return afterSeq > 0 ? matching.slice(0, capped) : matching.slice(-capped);
   }
 
   async recordActivity(actor: AgentIdentity, input: { type: string; tool?: string; status?: string; summary?: string }) {
@@ -283,7 +296,7 @@ export class AgentCoordinator {
     const safeLimit = Math.min(Math.max(limit, 1), 100);
     const safeTimeout = Math.min(Math.max(timeoutMs, 1000), 20000);
     const oldestSeq = this.store.activity[0]?.seq ?? this.store.nextEventSeq;
-    if (afterSeq > 0 && afterSeq < oldestSeq - 1) {
+    if (afterSeq > this.store.nextEventSeq - 1 || (afterSeq > 0 && afterSeq < oldestSeq - 1)) {
       return { reset_required: true, events: [], last_seq: this.store.nextEventSeq - 1 };
     }
     const events: ActivityEvent[] = [];
@@ -312,7 +325,7 @@ export class AgentCoordinator {
     this.eventListeners.add(listener);
     const backlog = this.store.activity.filter((event) => event.seq > afterSeq);
     const oldestSeq = this.store.activity[0]?.seq ?? this.store.nextEventSeq;
-    const resetRequired = afterSeq > 0 && afterSeq < oldestSeq - 1;
+    const resetRequired = afterSeq > this.store.nextEventSeq - 1 || (afterSeq > 0 && afterSeq < oldestSeq - 1);
     return { backlog, resetRequired, unsubscribe: () => this.eventListeners.delete(listener) };
   }
 
@@ -330,7 +343,7 @@ export class AgentCoordinator {
 
   async createTask(input: { title: string; description: string; createdBy: string; assignedTo?: string }) {
     if (!input.title.trim() || input.title.length > 160 || input.description.length > 20000) throw new Error("Task title must be 1-160 characters and description at most 20,000.");
-    const task: SharedTask = { id: `task_${randomBytes(8).toString("hex")}`, title: input.title.trim(), description: input.description, createdBy: input.createdBy, assignedTo: input.assignedTo, status: "open", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    const task: SharedTask = { id: `task_${randomBytes(8).toString("hex")}`, title: input.title.trim(), description: input.description, createdBy: input.createdBy, assignedTo: input.assignedTo === "*" ? undefined : input.assignedTo, status: "open", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
     await this.mutate(() => {
       if (!this.agentExists(task.createdBy)) throw new Error("Unknown task creator.");
       if (task.assignedTo) {
@@ -351,16 +364,16 @@ export class AgentCoordinator {
 
   async assignTask(agent: AgentIdentity, taskId: string, assignedTo: string) {
     return this.mutate(() => {
-      this.validateRecipient(assignedTo);
+      if (assignedTo !== "*") this.validateRecipient(assignedTo);
       const task = this.store.tasks.find((item) => item.id === taskId);
       if (!task) throw new Error("Task not found.");
       if (task.status === "done") throw new Error("Completed tasks cannot be reassigned.");
-      task.assignedTo = assignedTo;
+      task.assignedTo = assignedTo === "*" ? undefined : assignedTo;
       task.claimedBy = undefined;
       task.status = "open";
       task.updatedAt = new Date().toISOString();
-      this.appendActivity(agent, { type: "task_assigned", summary: `${task.title} assigned to ${this.agentName(assignedTo)}.` });
-      this.addMessage(agent.id, assignedTo, `Task assigned: ${task.title}`, `A task has been assigned or reassigned to you.\nTask ID: ${task.id}\nTitle: ${task.title}\nDescription: ${task.description}`);
+      this.appendActivity(agent, { type: "task_assigned", summary: assignedTo === "*" ? `${task.title} unassigned.` : `${task.title} assigned to ${this.agentName(assignedTo)}.` });
+      if (assignedTo !== "*") this.addMessage(agent.id, assignedTo, `Task assigned: ${task.title}`, `A task has been assigned or reassigned to you.\nTask ID: ${task.id}\nTitle: ${task.title}\nDescription: ${task.description}`);
       return task;
     });
   }
@@ -387,6 +400,7 @@ export class AgentCoordinator {
       if (!task) throw new Error("Task not found.");
 
       task.status = status;
+      if (status === "open") task.claimedBy = undefined;
       if (result !== undefined) task.result = result;
       task.updatedAt = new Date().toISOString();
       this.appendActivity(agent, { type: "task_updated", status, summary: `${task.title} · ${result ? result.slice(0, 400) : status}` });
@@ -439,6 +453,10 @@ export class AgentCoordinator {
     const blobPath = join(this.filesDirectory, `${id}.bin`);
     await this.ready;
     this.validateFileRecipient(agent, input.recipient);
+    if (this.store.files.length >= MAX_FILES) throw new Error("File exchange storage reached its 1,000-file limit. Ask the owner to remove old files.");
+    if (this.store.files.reduce((total, item) => total + item.sizeBytes, 0) + bytes.length > MAX_TOTAL_FILE_BYTES) {
+      throw new Error("File exchange storage reached its 256 MiB quota. Ask the owner or a manager to remove old files.");
+    }
     await mkdir(this.filesDirectory, { recursive: true, mode: 0o700 });
     await writeFile(blobPath, bytes, { mode: 0o600, flag: "wx" });
     const uploadedAt = new Date().toISOString();
@@ -506,7 +524,9 @@ export class AgentCoordinator {
       this.appendActivity(agent, { type: "file_deleted", summary: `Deleted shared file ${file.filename}.` });
       return file;
     });
-    await rm(join(this.filesDirectory, `${removed.id}.bin`), { force: true });
+    // Manifest already committed; a blob-removal failure must not report the
+    // delete as failed (the orphan sweep on next load cleans it up).
+    await rm(join(this.filesDirectory, `${removed.id}.bin`), { force: true }).catch(() => undefined);
     return { success: true, deleted_file_id: fileId };
   }
 }

@@ -22,6 +22,8 @@ async function withServer(env, run) {
       DATABASE_URL: "",
       PTERODACTYL_PANELS: JSON.stringify([{ id: "p", name: "P", url: "http://127.0.0.1:9", appKey: "ptla_aaaaaaaaaaaa" }]),
       COORDINATOR_DATA_DIR: mkdtempSync(join(tmpdir(), "mcp-endpoint-")),
+      MCP_BOOTSTRAP_TOKEN: "",
+      MCP_ALLOW_UNAUTHENTICATED: "true",
       ...env,
       PORT: String(port),
     },

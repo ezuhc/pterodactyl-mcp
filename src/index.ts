@@ -13,7 +13,7 @@ import { runWithAgent } from "./lib/agent-context.js";
 import { withAgentAuthorization } from "./lib/agent-authorization.js";
 import { registerTools } from "./tools/index.js";
 import { registerAgentTools } from "./tools/agents.js";
-import { authenticateCommandCenterToken, commandCenterHealth, commandCenterRouter, initializeCommandCenter, isCommandCenterConfigured, recordToolActivity, registerCommandCenterTools } from "./command-center.js";
+import { authenticateCommandCenterToken, commandCenterHealth, commandCenterRouter, contentDisposition, initializeCommandCenter, isCommandCenterConfigured, recordToolActivity, registerCommandCenterTools } from "./command-center.js";
 
 // A rejected promise that nobody awaited (for example a database blip inside a request handler)
 // must never take the whole server, and with it the Pterodactyl tools, down.
@@ -83,6 +83,13 @@ async function startStdio() {
 
 async function startHttp() {
   const commandCenterReady = await initializeCommandCenter();
+  if (!commandCenterReady && !coordinator.enabled && process.env.MCP_ALLOW_UNAUTHENTICATED !== "true") {
+    // Without the Command Centre database or a bootstrap token there is no
+    // credential to check, so /mcp would hand full Pterodactyl control to
+    // anyone who can reach the port. Fail loudly instead; local-only
+    // deployments can opt in explicitly.
+    throw new Error("Refusing to start unauthenticated: configure the Command Centre (DATABASE_URL + COMMAND_CENTER_ADMIN_TOKEN + COMMAND_CENTER_ENCRYPTION_KEY) or MCP_BOOTSTRAP_TOKEN, or set MCP_ALLOW_UNAUTHENTICATED=true for a trusted local-only deployment.");
+  }
   const app = express();
   app.disable("x-powered-by");
   app.use(express.json({ limit: "8mb" }));
@@ -254,10 +261,9 @@ async function startHttp() {
       const fileId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
       const file = await coordinator.downloadFile(identity, fileId);
       await coordinator.recordActivity(identity, { type: "file_downloaded", summary: `${file.filename} · ${file.sizeBytes} bytes` });
-      const safeName = file.filename.replace(/[\"\r\n]/g, "_");
       res.setHeader("Content-Type", file.contentType);
       res.setHeader("Content-Length", String(file.sizeBytes));
-      res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
+      res.setHeader("Content-Disposition", contentDisposition(file.filename));
       res.setHeader("X-Content-SHA256", file.sha256);
       res.send(Buffer.from(file.base64, "base64"));
     } catch (error) {
@@ -290,7 +296,15 @@ async function startHttp() {
       const presentedToken = match ? match[1].trim() : urlToken;
       if (presentedToken) {
         const token = presentedToken;
-        const commandIdentity = await authenticateCommandCenterToken(token);
+        let commandIdentity;
+        try {
+          commandIdentity = await authenticateCommandCenterToken(token);
+        } catch (error) {
+          // Database unreachable: legacy peers must still be able to sign in,
+          // and everyone else gets an honest 503 instead of a 500.
+          console.error("Command Centre token check failed:", error instanceof Error ? error.message : error);
+          if (!coordinator.enabled) { res.status(503).json({ error: "The Command Centre database is temporarily unavailable. Try again in a moment." }); return; }
+        }
         if (commandIdentity) {
           identity = { id: commandIdentity.id, name: commandIdentity.name, role: commandIdentity.role === "owner" ? "owner" as const : "peer" as const, accessScope: commandIdentity.accessScope };
           accessScope = commandIdentity.accessScope;
@@ -324,6 +338,8 @@ async function startHttp() {
           error: { code: -32603, message: "Internal server error" },
           id: null,
         });
+      } else if (!res.writableEnded) {
+        res.end();
       }
     }
   });
@@ -341,7 +357,7 @@ async function startHttp() {
 
   // Last in the chain: malformed JSON, oversized bodies and other thrown errors answer with JSON, not an HTML stack page.
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    if (res.headersSent) return;
+    if (res.headersSent) { if (!res.writableEnded) res.end(); return; }
     const status = typeof (error as { status?: unknown })?.status === "number" ? (error as { status: number }).status : 500;
     const safeStatus = status >= 400 && status < 600 ? status : 500;
     if (safeStatus >= 500) console.error("Unhandled request error:", error);
@@ -359,6 +375,8 @@ async function startHttp() {
     console.log(`${signal} received: finishing in-flight requests before exit.`);
     server.close(() => process.exit(0));
     if (typeof server.closeIdleConnections === "function") server.closeIdleConnections();
+    // Long-lived SSE streams would otherwise hold the process for the full grace period.
+    setTimeout(() => { if (typeof server.closeAllConnections === "function") server.closeAllConnections(); }, 5000).unref();
     setTimeout(() => process.exit(0), 20000).unref();
   };
   process.once("SIGTERM", () => shutdown("SIGTERM"));

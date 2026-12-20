@@ -12,7 +12,7 @@ export function registerClientTools(
   server.tool(
     "list_servers",
     "List game servers on the selected panel. For cross-host discovery, call pterodactyl_search_servers first and keep its panel_id and server_id paired.",
-    { page: z.number().optional(), per_page: z.number().optional() },
+    { page: z.number().int().min(1).max(1000).optional(), per_page: z.number().int().min(1).max(1000).optional() },
     async (params) => {
       try {
         return json(attrsList(await ptero.client.listServers(params)));
@@ -87,8 +87,8 @@ export function registerClientTools(
     "Get the activity log for a server",
     {
       server_id: z.string().describe("Server identifier"),
-      page: z.number().optional(),
-      per_page: z.number().optional(),
+      page: z.number().int().min(1).max(1000).optional(),
+      per_page: z.number().int().min(1).max(1000).optional(),
     },
     async ({ server_id, ...query }) => {
       try {
@@ -129,7 +129,13 @@ export function registerClientTools(
     async ({ server_id, file }) => {
       try {
         const content = await ptero.client.getFileContents(server_id, file);
-        return json({ file, content });
+        if (content.includes("\0")) {
+          return json({ file, binary: true, bytes: content.length, error: "This looks like a binary file; its contents are not returned as text." });
+        }
+        const MAX = 2_000_000;
+        return json(content.length > MAX
+          ? { file, truncated: true, total_chars: content.length, content: content.slice(0, MAX) }
+          : { file, content });
       } catch (e) {
         return error(e);
       }
@@ -265,16 +271,19 @@ export function registerClientTools(
 
   server.tool(
     "pull_file",
-    "Download a file from a URL onto the server",
+    "Download a file from a URL onto the server. Waits for the download to finish by default, so failures are reported.",
     {
       server_id: z.string().describe("Server identifier"),
       url: z.string().describe("URL to download from"),
       directory: z.string().describe("Target directory on server"),
+      filename: z.string().optional().describe("Save as this filename instead of deriving it from the URL"),
+      use_header: z.boolean().optional().describe("Derive the filename from the response Content-Disposition header"),
+      foreground: z.boolean().optional().describe("Wait for completion (default true); false returns immediately"),
     },
-    async ({ server_id, url, directory }) => {
+    async ({ server_id, url, directory, filename, use_header, foreground }) => {
       try {
-        await ptero.client.pullFile(server_id, url, directory);
-        return json({ success: true });
+        await ptero.client.pullFile(server_id, url, directory, { filename, useHeader: use_header, foreground });
+        return json({ success: true, completed: foreground !== false });
       } catch (e) {
         return error(e);
       }
@@ -372,7 +381,7 @@ export function registerClientTools(
     "Get a schedule by ID",
     {
       server_id: z.string().describe("Server identifier"),
-      schedule_id: z.number().describe("Schedule ID"),
+      schedule_id: z.number().int().min(1).describe("Schedule ID"),
     },
     async ({ server_id, schedule_id }) => {
       try {
@@ -415,7 +424,7 @@ export function registerClientTools(
     "Update an existing schedule",
     {
       server_id: z.string().describe("Server identifier"),
-      schedule_id: z.number().describe("Schedule ID"),
+      schedule_id: z.number().int().min(1).describe("Schedule ID"),
       name: z.string().optional(),
       minute: z.string().optional(),
       hour: z.string().optional(),
@@ -443,7 +452,7 @@ export function registerClientTools(
     "Execute a schedule immediately",
     {
       server_id: z.string().describe("Server identifier"),
-      schedule_id: z.number().describe("Schedule ID"),
+      schedule_id: z.number().int().min(1).describe("Schedule ID"),
     },
     async ({ server_id, schedule_id }) => {
       try {
@@ -460,7 +469,7 @@ export function registerClientTools(
     "Delete a schedule",
     {
       server_id: z.string().describe("Server identifier"),
-      schedule_id: z.number().describe("Schedule ID"),
+      schedule_id: z.number().int().min(1).describe("Schedule ID"),
     },
     async ({ server_id, schedule_id }) => {
       try {
@@ -477,10 +486,10 @@ export function registerClientTools(
     "Add a task to a schedule",
     {
       server_id: z.string().describe("Server identifier"),
-      schedule_id: z.number().describe("Schedule ID"),
+      schedule_id: z.number().int().min(1).describe("Schedule ID"),
       action: z.enum(["command", "power", "backup"]),
       payload: z.string().describe("Command text, power signal, or empty for backup"),
-      time_offset: z.number().describe("Seconds after schedule trigger"),
+      time_offset: z.number().int().min(0).max(86400).describe("Seconds after schedule trigger"),
       continue_on_failure: z.boolean().optional(),
     },
     async ({ server_id, schedule_id, ...params }) => {
@@ -505,8 +514,8 @@ export function registerClientTools(
     "Remove a task from a schedule",
     {
       server_id: z.string().describe("Server identifier"),
-      schedule_id: z.number().describe("Schedule ID"),
-      task_id: z.number().describe("Task ID"),
+      schedule_id: z.number().int().min(1).describe("Schedule ID"),
+      task_id: z.number().int().min(1).describe("Task ID"),
     },
     async ({ server_id, schedule_id, task_id }) => {
       try {
@@ -542,7 +551,7 @@ export function registerClientTools(
     "Set the primary allocation (port) for a server",
     {
       server_id: z.string().describe("Server identifier"),
-      allocation_id: z.number().describe("Allocation ID"),
+      allocation_id: z.number().int().min(1).describe("Allocation ID"),
     },
     async ({ server_id, allocation_id }) => {
       try {
@@ -636,8 +645,8 @@ export function registerClientTools(
     "List backups for a game server",
     {
       server_id: z.string().describe("Server identifier"),
-      page: z.number().optional(),
-      per_page: z.number().optional(),
+      page: z.number().int().min(1).max(1000).optional(),
+      per_page: z.number().int().min(1).max(1000).optional(),
     },
     async ({ server_id, ...query }) => {
       try {
@@ -868,6 +877,9 @@ export function registerClientTools(
     },
   );
 
+  // Account API keys outlive MCP peer revocation and can delete the key this
+  // MCP itself uses, so they are operator opt-in only.
+  if (process.env.MCP_ALLOW_ACCOUNT_API_KEYS === "true") {
   server.tool(
     "list_api_keys",
     "List API keys for the authenticated account",
@@ -912,4 +924,5 @@ export function registerClientTools(
       }
     },
   );
+  }
 }

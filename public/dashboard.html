@@ -19,8 +19,8 @@
     .rightcol{display:flex;flex-direction:column;gap:14px}.tabs{display:flex;gap:4px}.tab{font-size:10px;color:var(--muted);border:0;border-radius:7px;padding:7px 8px;background:transparent}.tab.active{background:#25344a;color:#d9e8ff}.activity{max-height:430px;overflow:auto;display:flex;flex-direction:column;gap:9px}.event{border-left:2px solid #3f5879;padding:2px 0 4px 10px;margin-left:3px}.event.error{border-left-color:var(--red)}.event.chat{border-left-color:var(--purple)}.event .et{font-size:10px;font-weight:700}.event .ed{font-size:10px;color:var(--muted);line-height:1.45;margin-top:3px;word-break:break-word}.event .when{font-size:9px;color:#728198;margin-top:3px}.pill{font-size:9px;padding:3px 6px;border-radius:20px;background:#223044;color:#a9c8f4;margin-left:5px}.pill.success{background:#17382f;color:#72d8ae}.pill.error{background:#42252b;color:#ff9c9c}.tasklist,.filelist{display:flex;flex-direction:column;gap:7px;max-height:330px;overflow:auto}.task,.file{padding:9px 10px;background:#182130;border:1px solid #263448;border-radius:9px}.task b,.file b{font-size:11px;display:block}.task small,.file small{font-size:10px;color:var(--muted);display:block;margin-top:4px}.taskrow{display:flex;justify-content:space-between;gap:8px}.empty{color:var(--muted);font-size:11px;text-align:center;padding:24px 8px}
     .overlay{position:fixed;inset:0;z-index:20;background:#070a10eF;display:grid;place-items:center;padding:20px}.login{width:min(440px,100%);padding:26px;border:1px solid #35445b;border-radius:18px;background:linear-gradient(145deg,#192233,#10151f);box-shadow:0 24px 80px #0009}.login h1{font-size:20px;margin:0 0 8px}.login p{color:var(--muted);font-size:12px;line-height:1.6}.login input,.modal input{width:100%;border:1px solid #35465d;background:#0b111a;color:white;border-radius:9px;padding:11px;margin:8px 0 12px;outline:none}.login .btn{width:100%;padding:11px}.login .hint{font-size:10px;margin-top:12px}
     .modalback{position:fixed;inset:0;z-index:15;background:#080b12c9;display:none;place-items:center;padding:20px}.modal{width:min(420px,100%);padding:20px;border:1px solid var(--line);border-radius:15px;background:#171f2c}.modal h3{margin:0 0 8px;font-size:15px}.tokenout{font-size:11px;background:#0b111a;padding:10px;border-radius:8px;word-break:break-all;color:#b9d5ff;margin:10px 0}
-    @media(max-width:1160px){.grid{grid-template-columns:210px minmax(320px,1fr)}.rightcol{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr}.stats{grid-template-columns:repeat(2,1fr)}}
-    @media(max-width:720px){.topbar{padding:0 13px}.topmeta{gap:8px}.wrap{padding:12px}.grid{grid-template-columns:1fr}.rightcol{grid-column:auto;display:flex}.panel.peerspanel{order:2}.room{min-height:620px;order:1}.rightcol{order:3}.messages{max-height:500px}.stats{gap:8px}.stat{padding:10px}.statvalue{font-size:18px}.topmeta .subtle{display:none}}
+    @media(max-width:1160px){.grid{grid-template-columns:210px minmax(320px,1fr)}.rightcol{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.stats{grid-template-columns:repeat(2,1fr)}}
+    @media(max-width:720px){.brand small{display:none}.live span:last-child{display:none}.topbar{padding:0 13px}.topmeta{gap:8px}.wrap{padding:12px}.grid{grid-template-columns:1fr}.rightcol{grid-column:auto;display:flex}.panel.peerspanel{order:2}.room{min-height:620px;order:1}.rightcol{order:3}.messages{max-height:500px}.stats{gap:8px}.stat{padding:10px}.statvalue{font-size:18px}.topmeta .subtle{display:none}}
   </style>
 </head>
 <body>
@@ -70,6 +70,7 @@
       let lastSeq = 0;
       let snapshot = {agents:[],chat:[],activity:[],tasks:[],files:[]};
       let streamAbort;
+      let streamGeneration = 0;
       let activeTab = "tasks";
       const $ = (id) => document.getElementById(id);
       const escInitial = (name) => (name || "AI").trim().split(/\s+/).slice(0,2).map(x=>x[0]||"").join("").toUpperCase();
@@ -102,14 +103,17 @@
           info.append(name,meta);
           const state = document.createElement("span"); state.className = `presence ${recent?"online":""}`; state.title = recent ? "Active recently" : "Not recently active";
           const actions = document.createElement("div"); actions.className = "peer-actions";
-          const revoke = document.createElement("button"); revoke.className = "mini"; revoke.textContent = "×"; revoke.title = "Revoke peer token";
+          const revoke = document.createElement("button"); revoke.className = "mini"; revoke.textContent = "×"; revoke.title = "Revoke peer token"; revoke.setAttribute("aria-label", `Revoke ${peer.name}`);
           revoke.addEventListener("click", async()=>{ if(!confirm(`Revoke ${peer.name}? They will immediately lose MCP access.`)) return; try {await api("/api/dashboard/revoke",{method:"POST",body:JSON.stringify({agent_id:peer.id})}); await refresh();} catch(e){alert(e.message);} });
           if (peer.id !== identityId) actions.append(revoke);
           row.append(avatar,info,state,actions); host.append(row);
         }
       }
       function renderChat() {
-        const host = $("messages"); host.replaceChildren();
+        const host = $("messages");
+        const stick = !host.dataset.rendered || host.scrollHeight - host.scrollTop - host.clientHeight < 120;
+        host.dataset.rendered = "1";
+        host.replaceChildren();
         if (!snapshot.chat.length) { host.innerHTML = '<div class="empty">The room is quiet. Start the conversation.</div>'; }
         for (const message of snapshot.chat) {
           const mine = message.senderId === identityId;
@@ -126,7 +130,7 @@
           row.append(avatar,bubble); host.append(row);
         }
         $("messageCount").textContent = snapshot.chat.length;
-        host.scrollTop = host.scrollHeight;
+        if (stick) host.scrollTop = host.scrollHeight;
       }
       function renderActivity() {
         const host = $("activityList"); host.replaceChildren();
@@ -166,11 +170,12 @@
           const node=document.createElement("div");node.className="file";
           const name=document.createElement("b");name.textContent=file.filename;
           const meta=document.createElement("small");meta.textContent=`${(file.sizeBytes/1024).toFixed(1)} KB · ${file.sha256.slice(0,16)}…`;
-          const btn=document.createElement("button");btn.className="mini";btn.textContent="Download ↓";btn.addEventListener("click",async()=>{try{const blob=await api(`/api/dashboard/files/${encodeURIComponent(file.id)}`);const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=file.filename;a.click();URL.revokeObjectURL(url);}catch(e){alert(e.message);}});
+          const btn=document.createElement("button");btn.className="mini";btn.textContent="Download ↓";btn.addEventListener("click",async()=>{try{const blob=await api(`/api/dashboard/files/${encodeURIComponent(file.id)}`);const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=file.filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),4000);}catch(e){alert(e.message);}});
           node.append(name,meta,btn);files.append(node);
         }
       }
-      async function refresh(){snapshot=await api("/api/dashboard/snapshot");lastSeq=snapshot.lastEventSeq||lastSeq;renderPeers();renderChat();renderActivity();renderResources();$("identityLabel").textContent=snapshot.currentAgent?.name || "Dashboard operator";}
+      let refreshing=null;
+      async function refresh(){if(refreshing)return refreshing;refreshing=(async()=>{snapshot=await api("/api/dashboard/snapshot");lastSeq=Math.max(lastSeq,snapshot.lastEventSeq||0);renderPeers();renderChat();renderActivity();renderResources();$("identityLabel").textContent=snapshot.currentAgent?.name || "Dashboard operator";})();try{await refreshing;}finally{refreshing=null;}}
       function handleEvent(event){
         if(!event||event.seq<=lastSeq)return;lastSeq=event.seq;snapshot.activity.push(event);if(snapshot.activity.length>300)snapshot.activity.shift();
         if(event.chatMessage){snapshot.chat.push(event.chatMessage);if(snapshot.chat.length>300)snapshot.chat.shift();renderChat();}
@@ -178,29 +183,30 @@
         renderActivity();
       }
       async function connectEvents(){
-        while(token){
+        const generation = ++streamGeneration;
+        while(token && generation === streamGeneration){
           streamAbort=new AbortController();
           try{
             const response=await fetch(`/api/dashboard/events?after=${lastSeq}`,{headers:{Authorization:`Bearer ${token}`},signal:streamAbort.signal,cache:"no-store"});
             if(response.status===401){logout("Session expired or token revoked.");return;}
             if(!response.ok||!response.body)throw new Error(`Live stream unavailable (${response.status})`);
             setLive(true);const reader=response.body.getReader();const decoder=new TextDecoder();let buffer="";
-            while(token){const {value,done}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});const frames=buffer.split(/\r?\n\r?\n/);buffer=frames.pop()||"";for(const frame of frames){let data="",eventName="",id="";for(const line of frame.split(/\r?\n/)){if(line.startsWith("data:"))data+=line.slice(5).trim();else if(line.startsWith("event:"))eventName=line.slice(6).trim();else if(line.startsWith("id:"))id=line.slice(3).trim();}if(eventName==="activity"&&data){try{handleEvent(JSON.parse(data));}catch{}}else if(eventName==="reset"){refresh().catch(()=>{});}else if(eventName==="auth_revoked"){logout("This peer token was revoked.");return;}}}
+            while(token && generation === streamGeneration){const {value,done}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});const frames=buffer.split(/\r?\n\r?\n/);buffer=frames.pop()||"";for(const frame of frames){let data="",eventName="",id="";for(const line of frame.split(/\r?\n/)){if(line.startsWith("data:"))data+=line.slice(5).trim();else if(line.startsWith("event:"))eventName=line.slice(6).trim();else if(line.startsWith("id:"))id=line.slice(3).trim();}if(eventName==="activity"&&data){try{handleEvent(JSON.parse(data));}catch{}}else if(eventName==="reset"){refresh().catch(()=>{});}else if(eventName==="auth_revoked"){logout("This peer token was revoked.");return;}}}
           }catch(error){if(error.name==="AbortError")return;setLive(false);}
-          if(token)await new Promise(resolve=>setTimeout(resolve,1800));
+          if(token && generation === streamGeneration)await new Promise(resolve=>setTimeout(resolve,1800));
         }
       }
-      function logout(message="Disconnected."){token="";identityId="";$("tokenInput").value="";streamAbort?.abort();setLive(false,"OFFLINE");$("identityLabel").textContent=message;$("loginOverlay").style.display="grid";$("loginError").textContent=message;}
-      $("loginForm").addEventListener("submit",async(e)=>{e.preventDefault();token=$("tokenInput").value.trim();$("loginError").textContent="Connecting…";try{const data=await api("/api/dashboard/snapshot");snapshot=data;identityId=data.currentAgent?.id||"owner";$("tokenInput").value="";$("loginOverlay").style.display="none";lastSeq=snapshot.lastEventSeq||0;renderPeers();renderChat();renderActivity();renderResources();setLive(true);$("identityLabel").textContent=data.currentAgent?.name||"Authenticated room monitor";connectEvents();}catch(error){token="";$("loginError").textContent=error.message;}});
+      function logout(message="Disconnected."){token="";streamGeneration++;identityId="";$("tokenInput").value="";streamAbort?.abort();setLive(false,"OFFLINE");$("identityLabel").textContent=message;$("loginOverlay").style.display="grid";$("loginError").textContent=message;}
+      $("loginForm").addEventListener("submit",async(e)=>{e.preventDefault();const submit=e.target.querySelector("button[type=submit]");if(submit.disabled)return;submit.disabled=true;token=$("tokenInput").value.trim();$("loginError").textContent="Connecting…";try{const data=await api("/api/dashboard/snapshot");snapshot=data;identityId=data.currentAgent?.id||"owner";$("tokenInput").value="";$("loginOverlay").style.display="none";lastSeq=snapshot.lastEventSeq||0;renderPeers();renderChat();renderActivity();renderResources();setLive(true);$("identityLabel").textContent=data.currentAgent?.name||"Authenticated room monitor";connectEvents();}catch(error){token="";$("loginError").textContent=error.message;}finally{submit.disabled=false;}});
       $("logoutBtn").addEventListener("click",()=>logout());
       $("chatInput").addEventListener("input",()=>$("charCount").textContent=`${$("chatInput").value.length} / 10,000`);
-      $("chatInput").addEventListener("keydown",(e)=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();$("chatForm").requestSubmit();}});
+      $("chatInput").addEventListener("keydown",(e)=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();$("chatForm").requestSubmit();}});
       $("chatForm").addEventListener("submit",async(e)=>{e.preventDefault();const box=$("chatInput");const body=box.value.trim();if(!body)return;$("sendBtn").disabled=true;try{await api("/api/dashboard/chat",{method:"POST",body:JSON.stringify({body})});box.value="";$("charCount").textContent="0 / 10,000";await refresh();}catch(error){alert(error.message);}finally{$("sendBtn").disabled=false;}});
       $("addPeerBtn").addEventListener("click",async()=>{const name=prompt("Name for the new AI peer:");if(!name?.trim())return;try{const created=await api("/api/dashboard/agents",{method:"POST",body:JSON.stringify({name})});showToken(created.agent,created.token);}catch(error){alert(error.message);}});
-      function showToken(agent,newToken){$("modalTitle").textContent=`${agent.name} is ready`;const body=$("modalBody");body.replaceChildren();const p=document.createElement("p");p.className="subtle";p.textContent="Save this token in the AI client's MCP Authorization header. It is displayed only once.";const value=document.createElement("div");value.className="tokenout";value.textContent=newToken;body.append(p,value);$("modalBack").style.display="grid";$("modalCopy").hidden=false;$("modalCopy").onclick=async()=>{await navigator.clipboard.writeText(newToken);$("modalCopy").textContent="Copied";};refresh().catch(()=>{});}
+      function showToken(agent,newToken){$("modalTitle").textContent=`${agent.name} is ready`;const body=$("modalBody");body.replaceChildren();const p=document.createElement("p");p.className="subtle";p.textContent="Save this token in the AI client's MCP Authorization header. It is displayed only once.";const value=document.createElement("div");value.className="tokenout";value.textContent=newToken;body.append(p,value);$("modalBack").style.display="grid";$("modalCopy").hidden=false;$("modalCopy").textContent="Copy token";$("modalCopy").onclick=async()=>{try{await navigator.clipboard.writeText(newToken);$("modalCopy").textContent="Copied";}catch{alert("Could not copy. Select the token and copy it manually.");}};refresh().catch(()=>{});}
       $("modalClose").addEventListener("click",()=>{$("modalBack").style.display="none";$("modalCopy").hidden=true;});
       $("uploadBtn").addEventListener("click",()=>$("fileInput").click());
-      $("fileInput").addEventListener("change",async()=>{const file=$("fileInput").files[0];if(!file)return;if(file.size>5*1024*1024){alert("Maximum shared file size is 5 MiB.");return;}const reader=new FileReader();reader.onload=async()=>{try{const base64=String(reader.result).split(",")[1];await api("/api/dashboard/files",{method:"POST",body:JSON.stringify({filename:file.name,contentType:file.type||"application/octet-stream",base64})});await refresh();}catch(error){alert(error.message);}finally{$("fileInput").value="";}};reader.readAsDataURL(file);});
+      $("fileInput").addEventListener("change",async()=>{const file=$("fileInput").files[0];if(!file)return;if(file.size>5*1024*1024){alert("Maximum shared file size is 5 MiB.");$("fileInput").value="";return;}const reader=new FileReader();reader.onload=async()=>{try{const base64=String(reader.result).split(",")[1];await api("/api/dashboard/files",{method:"POST",body:JSON.stringify({filename:file.name,contentType:file.type||"application/octet-stream",base64})});await refresh();}catch(error){alert(error.message);}finally{$("fileInput").value="";}};reader.onerror=()=>{alert("Could not read that file.");$("fileInput").value="";};reader.readAsDataURL(file);});
       document.querySelectorAll("[data-tab]").forEach(button=>button.addEventListener("click",()=>{activeTab=button.dataset.tab;document.querySelectorAll("[data-tab]").forEach(x=>x.classList.toggle("active",x===button));renderResources();}));
     })();
   </script>

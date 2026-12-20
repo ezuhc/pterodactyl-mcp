@@ -13,7 +13,7 @@ export function registerWebSocketTools(
     {
       server_id: z.string().describe("Server identifier (short ID)"),
       max_history: z
-        .number()
+        .number().int().min(100).max(20000)
         .optional()
         .describe("Maximum lines to retain in buffer (default 2000)"),
     },
@@ -39,7 +39,7 @@ export function registerWebSocketTools(
     },
     async ({ server_id }) => {
       try {
-        wsManager.disconnect(server_id);
+        await wsManager.disconnect(server_id);
         return json({ success: true, server_id });
       } catch (e) {
         return error(e);
@@ -67,11 +67,11 @@ export function registerWebSocketTools(
     {
       server_id: z.string().describe("Server identifier (short ID)"),
       lines: z
-        .number()
+        .number().int().min(0).max(10000)
         .optional()
         .describe("Number of recent lines to return (default: all)"),
       since: z
-        .number()
+        .number().int().min(0)
         .optional()
         .describe("Only return entries after this Unix timestamp (ms)"),
       type: z
@@ -81,7 +81,7 @@ export function registerWebSocketTools(
     },
     async ({ server_id, lines, since, type }) => {
       try {
-        const conn = wsManager.getConnection(server_id);
+        const conn = wsManager.getConnection(server_id, { allowDisconnected: true });
         const entries = conn.getHistory({ lines, since, type });
         return json({
           server_id,
@@ -106,7 +106,7 @@ export function registerWebSocketTools(
     },
     async ({ server_id }) => {
       try {
-        const conn = wsManager.getConnection(server_id);
+        const conn = wsManager.getConnection(server_id, { allowDisconnected: true });
         const cleared = conn.clearHistory();
         return json({ success: true, server_id, lines_cleared: cleared });
       } catch (e) {
@@ -123,9 +123,10 @@ export function registerWebSocketTools(
       try {
         const connections = wsManager.listConnections();
         return json({
-          active_connections: connections.length,
+          active_connections: connections.filter((c) => c.connected).length,
           connections: connections.map((c) => ({
             server_id: c.serverId,
+            connected: c.connected,
             server_status: c.serverStatus,
             connected_since: new Date(c.connectedAt).toISOString(),
             last_activity: new Date(c.lastActivity).toISOString(),
@@ -146,13 +147,14 @@ export function registerWebSocketTools(
     },
     async ({ server_id }) => {
       try {
-        const conn = wsManager.getConnection(server_id);
+        const conn = wsManager.getConnection(server_id, { allowDisconnected: true });
         const info = conn.getInfo();
         const now = Date.now();
         return json({
           server_id: info.serverId,
           server_status: info.serverStatus,
-          connected: true,
+          connected: info.connected,
+          latest_stats: info.latestStats ?? null,
           connected_since: new Date(info.connectedAt).toISOString(),
           uptime_seconds: Math.floor((now - info.connectedAt) / 1000),
           last_activity: new Date(info.lastActivity).toISOString(),
@@ -172,7 +174,7 @@ export function registerWebSocketTools(
       server_id: z.string().describe("Server identifier (short ID)"),
       command: z.string().describe("Console command to execute"),
       wait_ms: z
-        .number()
+        .number().int().min(0).max(10000)
         .optional()
         .describe("Milliseconds to wait for output after sending (default 1000)"),
     },

@@ -64,10 +64,13 @@ export class PterodactylError extends Error {
     } catch {
       detail = body;
     }
-    super(`Pterodactyl API ${status}: ${detail}`);
+    super(`Pterodactyl API ${status}: ${String(detail).replace(/\s+/g, " ").slice(0, 1000)}`);
     this.name = "PterodactylError";
   }
 }
+
+/** Encode one URL path segment so an ID can never traverse into another endpoint. */
+export const seg = (value: string | number): string => encodeURIComponent(String(value));
 
 // ── Config ───────────────────────────────────────────────────────────
 
@@ -81,6 +84,7 @@ export interface PterodactylConfig {
 // ── Base HTTP client ─────────────────────────────────────────────────
 
 // A panel that accepts the connection but never answers would otherwise hang the MCP call forever.
+const MAX_PANEL_RESPONSE_BYTES = 16 * 1024 * 1024;
 const PANEL_TIMEOUT_MS = Math.max(1000, Number(process.env.PTERODACTYL_TIMEOUT_MS) || 30000);
 async function timedFetch(url: string, init: RequestInit): Promise<Response> {
   try {
@@ -131,8 +135,12 @@ class HttpClient {
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
 
+    const declared = Number(res.headers.get("content-length") ?? 0);
+    if (declared > MAX_PANEL_RESPONSE_BYTES) {
+      throw new Error(`The panel response is too large (${Math.round(declared / 1024 / 1024)} MiB). Narrow the request or read a smaller file.`);
+    }
     if (!res.ok) {
-      const text = await res.text();
+      const text = (await res.text()).slice(0, 4000);
       throw new PterodactylError(res.status, text);
     }
 
@@ -140,12 +148,16 @@ class HttpClient {
       return undefined as T;
     }
 
+    const bytes = await res.arrayBuffer();
+    if (bytes.byteLength > MAX_PANEL_RESPONSE_BYTES) {
+      throw new Error("The panel response is too large. Narrow the request or read a smaller file.");
+    }
+    const text = new TextDecoder().decode(bytes);
     const contentType = res.headers.get("content-type") ?? "";
     if (contentType.includes("application/json") || contentType.includes("vnd.pterodactyl")) {
-      return (await res.json()) as T;
+      return JSON.parse(text) as T;
     }
-
-    return (await res.text()) as T;
+    return text as T;
   }
 
   get<T>(path: string, query?: QueryParams) {
@@ -219,12 +231,12 @@ export class ApplicationAPI {
   }
 
   getUser(id: number) {
-    return this.http.get<FractalItem<User>>(`${this.base}/users/${id}`);
+    return this.http.get<FractalItem<User>>(`${this.base}/users/${seg(id)}`);
   }
 
   getUserByExternalId(externalId: string) {
     return this.http.get<FractalItem<User>>(
-      `${this.base}/users/external/${externalId}`,
+      `${this.base}/users/external/${seg(externalId)}`,
     );
   }
 
@@ -234,13 +246,13 @@ export class ApplicationAPI {
 
   updateUser(id: number, params: UpdateUserParams) {
     return this.http.patch<FractalItem<User>>(
-      `${this.base}/users/${id}`,
+      `${this.base}/users/${seg(id)}`,
       params,
     );
   }
 
   deleteUser(id: number) {
-    return this.http.delete(`${this.base}/users/${id}`);
+    return this.http.delete(`${this.base}/users/${seg(id)}`);
   }
 
   // ─── Nodes ───
@@ -250,12 +262,12 @@ export class ApplicationAPI {
   }
 
   getNode(id: number) {
-    return this.http.get<FractalItem<Node>>(`${this.base}/nodes/${id}`);
+    return this.http.get<FractalItem<Node>>(`${this.base}/nodes/${seg(id)}`);
   }
 
   getNodeConfiguration(id: number) {
     return this.http.get<NodeConfiguration>(
-      `${this.base}/nodes/${id}/configuration`,
+      `${this.base}/nodes/${seg(id)}/configuration`,
     );
   }
 
@@ -265,34 +277,34 @@ export class ApplicationAPI {
 
   updateNode(id: number, params: UpdateNodeParams) {
     return this.http.patch<FractalItem<Node>>(
-      `${this.base}/nodes/${id}`,
+      `${this.base}/nodes/${seg(id)}`,
       params,
     );
   }
 
   deleteNode(id: number) {
-    return this.http.delete(`${this.base}/nodes/${id}`);
+    return this.http.delete(`${this.base}/nodes/${seg(id)}`);
   }
 
   // ─── Node Allocations ───
 
   listAllocations(nodeId: number, query?: PaginationQuery) {
     return this.http.get<FractalList<Allocation>>(
-      `${this.base}/nodes/${nodeId}/allocations`,
+      `${this.base}/nodes/${seg(nodeId)}/allocations`,
       query,
     );
   }
 
   createAllocation(nodeId: number, params: CreateAllocationParams) {
     return this.http.post(
-      `${this.base}/nodes/${nodeId}/allocations`,
+      `${this.base}/nodes/${seg(nodeId)}/allocations`,
       params,
     );
   }
 
   deleteAllocation(nodeId: number, allocationId: number) {
     return this.http.delete(
-      `${this.base}/nodes/${nodeId}/allocations/${allocationId}`,
+      `${this.base}/nodes/${seg(nodeId)}/allocations/${seg(allocationId)}`,
     );
   }
 
@@ -307,7 +319,7 @@ export class ApplicationAPI {
 
   getLocation(id: number) {
     return this.http.get<FractalItem<Location>>(
-      `${this.base}/locations/${id}`,
+      `${this.base}/locations/${seg(id)}`,
     );
   }
 
@@ -320,13 +332,13 @@ export class ApplicationAPI {
 
   updateLocation(id: number, params: Partial<CreateLocationParams>) {
     return this.http.patch<FractalItem<Location>>(
-      `${this.base}/locations/${id}`,
+      `${this.base}/locations/${seg(id)}`,
       params,
     );
   }
 
   deleteLocation(id: number) {
-    return this.http.delete(`${this.base}/locations/${id}`);
+    return this.http.delete(`${this.base}/locations/${seg(id)}`);
   }
 
   // ─── Servers ───
@@ -340,13 +352,13 @@ export class ApplicationAPI {
 
   getServer(id: number) {
     return this.http.get<FractalItem<AppServer>>(
-      `${this.base}/servers/${id}`,
+      `${this.base}/servers/${seg(id)}`,
     );
   }
 
   getServerByExternalId(externalId: string) {
     return this.http.get<FractalItem<AppServer>>(
-      `${this.base}/servers/external/${externalId}`,
+      `${this.base}/servers/external/${seg(externalId)}`,
     );
   }
 
@@ -359,41 +371,41 @@ export class ApplicationAPI {
 
   updateServerDetails(id: number, params: UpdateServerDetailsParams) {
     return this.http.patch<FractalItem<AppServer>>(
-      `${this.base}/servers/${id}/details`,
+      `${this.base}/servers/${seg(id)}/details`,
       params,
     );
   }
 
   updateServerBuild(id: number, params: UpdateServerBuildParams) {
     return this.http.patch<FractalItem<AppServer>>(
-      `${this.base}/servers/${id}/build`,
+      `${this.base}/servers/${seg(id)}/build`,
       params,
     );
   }
 
   updateServerStartup(id: number, params: UpdateServerStartupParams) {
     return this.http.patch<FractalItem<AppServer>>(
-      `${this.base}/servers/${id}/startup`,
+      `${this.base}/servers/${seg(id)}/startup`,
       params,
     );
   }
 
   suspendServer(id: number) {
-    return this.http.post(`${this.base}/servers/${id}/suspend`);
+    return this.http.post(`${this.base}/servers/${seg(id)}/suspend`);
   }
 
   unsuspendServer(id: number) {
-    return this.http.post(`${this.base}/servers/${id}/unsuspend`);
+    return this.http.post(`${this.base}/servers/${seg(id)}/unsuspend`);
   }
 
   reinstallServer(id: number) {
-    return this.http.post(`${this.base}/servers/${id}/reinstall`);
+    return this.http.post(`${this.base}/servers/${seg(id)}/reinstall`);
   }
 
   deleteServer(id: number, force = false) {
     const path = force
-      ? `${this.base}/servers/${id}/force`
-      : `${this.base}/servers/${id}`;
+      ? `${this.base}/servers/${seg(id)}/force`
+      : `${this.base}/servers/${seg(id)}`;
     return this.http.delete(path);
   }
 
@@ -401,32 +413,32 @@ export class ApplicationAPI {
 
   listServerDatabases(serverId: number) {
     return this.http.get<FractalList<AppDatabase>>(
-      `${this.base}/servers/${serverId}/databases`,
+      `${this.base}/servers/${seg(serverId)}/databases`,
     );
   }
 
   getServerDatabase(serverId: number, databaseId: number) {
     return this.http.get<FractalItem<AppDatabase>>(
-      `${this.base}/servers/${serverId}/databases/${databaseId}`,
+      `${this.base}/servers/${seg(serverId)}/databases/${seg(databaseId)}`,
     );
   }
 
   createServerDatabase(serverId: number, params: CreateDatabaseParams) {
     return this.http.post<FractalItem<AppDatabase>>(
-      `${this.base}/servers/${serverId}/databases`,
+      `${this.base}/servers/${seg(serverId)}/databases`,
       params,
     );
   }
 
   resetServerDatabasePassword(serverId: number, databaseId: number) {
     return this.http.post(
-      `${this.base}/servers/${serverId}/databases/${databaseId}/reset-password`,
+      `${this.base}/servers/${seg(serverId)}/databases/${seg(databaseId)}/reset-password`,
     );
   }
 
   deleteServerDatabase(serverId: number, databaseId: number) {
     return this.http.delete(
-      `${this.base}/servers/${serverId}/databases/${databaseId}`,
+      `${this.base}/servers/${seg(serverId)}/databases/${seg(databaseId)}`,
     );
   }
 
@@ -437,19 +449,19 @@ export class ApplicationAPI {
   }
 
   getNest(id: number) {
-    return this.http.get<FractalItem<Nest>>(`${this.base}/nests/${id}`);
+    return this.http.get<FractalItem<Nest>>(`${this.base}/nests/${seg(id)}`);
   }
 
   listEggs(nestId: number, query?: PaginationQuery) {
     return this.http.get<FractalList<Egg>>(
-      `${this.base}/nests/${nestId}/eggs`,
+      `${this.base}/nests/${seg(nestId)}/eggs`,
       query,
     );
   }
 
   getEgg(nestId: number, eggId: number) {
     return this.http.get<FractalItem<Egg>>(
-      `${this.base}/nests/${nestId}/eggs/${eggId}`,
+      `${this.base}/nests/${seg(nestId)}/eggs/${seg(eggId)}`,
     );
   }
 }
@@ -469,37 +481,37 @@ export class ClientAPI {
 
   getServer(serverId: string) {
     return this.http.get<FractalItem<ClientServer>>(
-      `${this.base}/servers/${serverId}`,
+      `${this.base}/servers/${seg(serverId)}`,
     );
   }
 
   getResourceUsage(serverId: string) {
     return this.http.get<FractalItem<ResourceUsage>>(
-      `${this.base}/servers/${serverId}/resources`,
+      `${this.base}/servers/${seg(serverId)}/resources`,
     );
   }
 
   getWebSocket(serverId: string) {
     return this.http.get<FractalItem<WebSocketCredentials>>(
-      `${this.base}/servers/${serverId}/websocket`,
+      `${this.base}/servers/${seg(serverId)}/websocket`,
     );
   }
 
   sendCommand(serverId: string, command: string) {
-    return this.http.post(`${this.base}/servers/${serverId}/command`, {
+    return this.http.post(`${this.base}/servers/${seg(serverId)}/command`, {
       command,
     });
   }
 
   sendPowerAction(serverId: string, signal: PowerAction) {
-    return this.http.post(`${this.base}/servers/${serverId}/power`, {
+    return this.http.post(`${this.base}/servers/${seg(serverId)}/power`, {
       signal,
     });
   }
 
   getActivity(serverId: string, query?: PaginationQuery) {
     return this.http.get<FractalList<ActivityLogEntry>>(
-      `${this.base}/servers/${serverId}/activity`,
+      `${this.base}/servers/${seg(serverId)}/activity`,
       query,
     );
   }
@@ -508,34 +520,34 @@ export class ClientAPI {
 
   listFiles(serverId: string, directory = "/") {
     return this.http.get<FractalList<FileObject>>(
-      `${this.base}/servers/${serverId}/files/list`,
+      `${this.base}/servers/${seg(serverId)}/files/list`,
       { directory },
     );
   }
 
   getFileContents(serverId: string, file: string) {
     return this.http.get<string>(
-      `${this.base}/servers/${serverId}/files/contents`,
+      `${this.base}/servers/${seg(serverId)}/files/contents`,
       { file },
     );
   }
 
   getDownloadUrl(serverId: string, file: string) {
     return this.http.get<{ attributes: { url: string } }>(
-      `${this.base}/servers/${serverId}/files/download`,
+      `${this.base}/servers/${seg(serverId)}/files/download`,
       { file },
     );
   }
 
   getUploadUrl(serverId: string) {
     return this.http.get<{ attributes: { url: string } }>(
-      `${this.base}/servers/${serverId}/files/upload`,
+      `${this.base}/servers/${seg(serverId)}/files/upload`,
     );
   }
 
   writeFile(serverId: string, file: string, content: string) {
     return this.http.postRaw(
-      `${this.base}/servers/${serverId}/files/write`,
+      `${this.base}/servers/${seg(serverId)}/files/write`,
       content,
       { file },
     );
@@ -546,20 +558,20 @@ export class ClientAPI {
     root: string,
     files: { from: string; to: string }[],
   ) {
-    return this.http.put(`${this.base}/servers/${serverId}/files/rename`, {
+    return this.http.put(`${this.base}/servers/${seg(serverId)}/files/rename`, {
       root,
       files,
     });
   }
 
   copyFile(serverId: string, location: string) {
-    return this.http.post(`${this.base}/servers/${serverId}/files/copy`, {
+    return this.http.post(`${this.base}/servers/${seg(serverId)}/files/copy`, {
       location,
     });
   }
 
   compressFiles(serverId: string, root: string, files: string[]) {
-    return this.http.post(`${this.base}/servers/${serverId}/files/compress`, {
+    return this.http.post(`${this.base}/servers/${seg(serverId)}/files/compress`, {
       root,
       files,
     });
@@ -567,13 +579,13 @@ export class ClientAPI {
 
   decompressFile(serverId: string, root: string, file: string) {
     return this.http.post(
-      `${this.base}/servers/${serverId}/files/decompress`,
+      `${this.base}/servers/${seg(serverId)}/files/decompress`,
       { root, file },
     );
   }
 
   deleteFiles(serverId: string, root: string, files: string[]) {
-    return this.http.post(`${this.base}/servers/${serverId}/files/delete`, {
+    return this.http.post(`${this.base}/servers/${seg(serverId)}/files/delete`, {
       root,
       files,
     });
@@ -581,7 +593,7 @@ export class ClientAPI {
 
   createFolder(serverId: string, root: string, name: string) {
     return this.http.post(
-      `${this.base}/servers/${serverId}/files/create-folder`,
+      `${this.base}/servers/${seg(serverId)}/files/create-folder`,
       { root, name },
     );
   }
@@ -591,16 +603,20 @@ export class ClientAPI {
     root: string,
     files: { file: string; mode: number }[],
   ) {
-    return this.http.post(`${this.base}/servers/${serverId}/files/chmod`, {
+    return this.http.post(`${this.base}/servers/${seg(serverId)}/files/chmod`, {
       root,
       files,
     });
   }
 
-  pullFile(serverId: string, url: string, directory: string) {
-    return this.http.post(`${this.base}/servers/${serverId}/files/pull`, {
+  pullFile(serverId: string, url: string, directory: string, options?: { filename?: string; useHeader?: boolean; foreground?: boolean }) {
+    return this.http.post(`${this.base}/servers/${seg(serverId)}/files/pull`, {
       url,
       directory,
+      filename: options?.filename,
+      use_header: options?.useHeader,
+      // Wait for the download so a 404 or bad filename is reported, not hidden.
+      foreground: options?.foreground ?? true,
     });
   }
 
@@ -608,26 +624,26 @@ export class ClientAPI {
 
   listDatabases(serverId: string) {
     return this.http.get<FractalList<ClientDatabase>>(
-      `${this.base}/servers/${serverId}/databases`,
+      `${this.base}/servers/${seg(serverId)}/databases`,
     );
   }
 
   createDatabase(serverId: string, params: CreateClientDatabaseParams) {
     return this.http.post<FractalItem<ClientDatabase>>(
-      `${this.base}/servers/${serverId}/databases`,
+      `${this.base}/servers/${seg(serverId)}/databases`,
       params,
     );
   }
 
   rotateDatabasePassword(serverId: string, databaseId: string) {
     return this.http.post<FractalItem<ClientDatabase>>(
-      `${this.base}/servers/${serverId}/databases/${databaseId}/rotate-password`,
+      `${this.base}/servers/${seg(serverId)}/databases/${seg(databaseId)}/rotate-password`,
     );
   }
 
   deleteDatabase(serverId: string, databaseId: string) {
     return this.http.delete(
-      `${this.base}/servers/${serverId}/databases/${databaseId}`,
+      `${this.base}/servers/${seg(serverId)}/databases/${seg(databaseId)}`,
     );
   }
 
@@ -635,43 +651,58 @@ export class ClientAPI {
 
   listSchedules(serverId: string) {
     return this.http.get<FractalList<Schedule>>(
-      `${this.base}/servers/${serverId}/schedules`,
+      `${this.base}/servers/${seg(serverId)}/schedules`,
     );
   }
 
   getSchedule(serverId: string, scheduleId: number) {
     return this.http.get<FractalItem<Schedule>>(
-      `${this.base}/servers/${serverId}/schedules/${scheduleId}`,
+      `${this.base}/servers/${seg(serverId)}/schedules/${seg(scheduleId)}`,
     );
   }
 
   createSchedule(serverId: string, params: CreateScheduleParams) {
     return this.http.post<FractalItem<Schedule>>(
-      `${this.base}/servers/${serverId}/schedules`,
-      params,
+      `${this.base}/servers/${seg(serverId)}/schedules`,
+      // The panel treats an absent is_active as false, silently creating a
+      // schedule that never runs. Default to active unless told otherwise.
+      { is_active: true, only_when_online: false, ...params },
     );
   }
 
-  updateSchedule(
+  async updateSchedule(
     serverId: string,
     scheduleId: number,
     params: Partial<CreateScheduleParams>,
   ) {
+    // The panel requires the full schedule and coerces absent booleans to
+    // false, so a partial update would deactivate the schedule. Merge first.
+    const current = (await this.getSchedule(serverId, scheduleId)).attributes;
+    const merged: CreateScheduleParams = {
+      name: params.name ?? current.name,
+      minute: params.minute ?? current.cron.minute,
+      hour: params.hour ?? current.cron.hour,
+      day_of_week: params.day_of_week ?? current.cron.day_of_week,
+      day_of_month: params.day_of_month ?? current.cron.day_of_month,
+      month: params.month ?? current.cron.month,
+      is_active: params.is_active ?? current.is_active,
+      only_when_online: params.only_when_online ?? current.only_when_online,
+    };
     return this.http.post<FractalItem<Schedule>>(
-      `${this.base}/servers/${serverId}/schedules/${scheduleId}`,
-      params,
+      `${this.base}/servers/${seg(serverId)}/schedules/${seg(scheduleId)}`,
+      merged,
     );
   }
 
   executeSchedule(serverId: string, scheduleId: number) {
     return this.http.post(
-      `${this.base}/servers/${serverId}/schedules/${scheduleId}/execute`,
+      `${this.base}/servers/${seg(serverId)}/schedules/${seg(scheduleId)}/execute`,
     );
   }
 
   deleteSchedule(serverId: string, scheduleId: number) {
     return this.http.delete(
-      `${this.base}/servers/${serverId}/schedules/${scheduleId}`,
+      `${this.base}/servers/${seg(serverId)}/schedules/${seg(scheduleId)}`,
     );
   }
 
@@ -681,7 +712,7 @@ export class ClientAPI {
     params: CreateScheduleTaskParams,
   ) {
     return this.http.post<FractalItem<ScheduleTask>>(
-      `${this.base}/servers/${serverId}/schedules/${scheduleId}/tasks`,
+      `${this.base}/servers/${seg(serverId)}/schedules/${seg(scheduleId)}/tasks`,
       params,
     );
   }
@@ -693,7 +724,7 @@ export class ClientAPI {
     params: Partial<CreateScheduleTaskParams>,
   ) {
     return this.http.post<FractalItem<ScheduleTask>>(
-      `${this.base}/servers/${serverId}/schedules/${scheduleId}/tasks/${taskId}`,
+      `${this.base}/servers/${seg(serverId)}/schedules/${seg(scheduleId)}/tasks/${seg(taskId)}`,
       params,
     );
   }
@@ -704,7 +735,7 @@ export class ClientAPI {
     taskId: number,
   ) {
     return this.http.delete(
-      `${this.base}/servers/${serverId}/schedules/${scheduleId}/tasks/${taskId}`,
+      `${this.base}/servers/${seg(serverId)}/schedules/${seg(scheduleId)}/tasks/${seg(taskId)}`,
     );
   }
 
@@ -712,13 +743,13 @@ export class ClientAPI {
 
   listAllocations(serverId: string) {
     return this.http.get<FractalList<NetworkAllocation>>(
-      `${this.base}/servers/${serverId}/network/allocations`,
+      `${this.base}/servers/${seg(serverId)}/network/allocations`,
     );
   }
 
   createAllocation(serverId: string) {
     return this.http.post<FractalItem<NetworkAllocation>>(
-      `${this.base}/servers/${serverId}/network/allocations`,
+      `${this.base}/servers/${seg(serverId)}/network/allocations`,
     );
   }
 
@@ -728,20 +759,20 @@ export class ClientAPI {
     notes: string,
   ) {
     return this.http.post<FractalItem<NetworkAllocation>>(
-      `${this.base}/servers/${serverId}/network/allocations/${allocationId}`,
+      `${this.base}/servers/${seg(serverId)}/network/allocations/${seg(allocationId)}`,
       { notes },
     );
   }
 
   setPrimaryAllocation(serverId: string, allocationId: number) {
     return this.http.post<FractalItem<NetworkAllocation>>(
-      `${this.base}/servers/${serverId}/network/allocations/${allocationId}/primary`,
+      `${this.base}/servers/${seg(serverId)}/network/allocations/${seg(allocationId)}/primary`,
     );
   }
 
   deleteAllocation(serverId: string, allocationId: number) {
     return this.http.delete(
-      `${this.base}/servers/${serverId}/network/allocations/${allocationId}`,
+      `${this.base}/servers/${seg(serverId)}/network/allocations/${seg(allocationId)}`,
     );
   }
 
@@ -749,19 +780,19 @@ export class ClientAPI {
 
   listSubusers(serverId: string) {
     return this.http.get<FractalList<Subuser>>(
-      `${this.base}/servers/${serverId}/users`,
+      `${this.base}/servers/${seg(serverId)}/users`,
     );
   }
 
   getSubuser(serverId: string, userId: string) {
     return this.http.get<FractalItem<Subuser>>(
-      `${this.base}/servers/${serverId}/users/${userId}`,
+      `${this.base}/servers/${seg(serverId)}/users/${seg(userId)}`,
     );
   }
 
   createSubuser(serverId: string, params: CreateSubuserParams) {
     return this.http.post<FractalItem<Subuser>>(
-      `${this.base}/servers/${serverId}/users`,
+      `${this.base}/servers/${seg(serverId)}/users`,
       params,
     );
   }
@@ -772,14 +803,14 @@ export class ClientAPI {
     permissions: string[],
   ) {
     return this.http.post<FractalItem<Subuser>>(
-      `${this.base}/servers/${serverId}/users/${userId}`,
+      `${this.base}/servers/${seg(serverId)}/users/${seg(userId)}`,
       { permissions },
     );
   }
 
   deleteSubuser(serverId: string, userId: string) {
     return this.http.delete(
-      `${this.base}/servers/${serverId}/users/${userId}`,
+      `${this.base}/servers/${seg(serverId)}/users/${seg(userId)}`,
     );
   }
 
@@ -787,46 +818,46 @@ export class ClientAPI {
 
   listBackups(serverId: string, query?: PaginationQuery) {
     return this.http.get<FractalList<Backup>>(
-      `${this.base}/servers/${serverId}/backups`,
+      `${this.base}/servers/${seg(serverId)}/backups`,
       query,
     );
   }
 
   createBackup(serverId: string, params?: CreateBackupParams) {
     return this.http.post<FractalItem<Backup>>(
-      `${this.base}/servers/${serverId}/backups`,
+      `${this.base}/servers/${seg(serverId)}/backups`,
       params,
     );
   }
 
   getBackup(serverId: string, backupId: string) {
     return this.http.get<FractalItem<Backup>>(
-      `${this.base}/servers/${serverId}/backups/${backupId}`,
+      `${this.base}/servers/${seg(serverId)}/backups/${seg(backupId)}`,
     );
   }
 
   getBackupDownloadUrl(serverId: string, backupId: string) {
     return this.http.get<{ attributes: { url: string } }>(
-      `${this.base}/servers/${serverId}/backups/${backupId}/download`,
+      `${this.base}/servers/${seg(serverId)}/backups/${seg(backupId)}/download`,
     );
   }
 
   toggleBackupLock(serverId: string, backupId: string) {
     return this.http.post<FractalItem<Backup>>(
-      `${this.base}/servers/${serverId}/backups/${backupId}/lock`,
+      `${this.base}/servers/${seg(serverId)}/backups/${seg(backupId)}/lock`,
     );
   }
 
   restoreBackup(serverId: string, backupId: string, truncate = false) {
     return this.http.post(
-      `${this.base}/servers/${serverId}/backups/${backupId}/restore`,
+      `${this.base}/servers/${seg(serverId)}/backups/${seg(backupId)}/restore`,
       { truncate },
     );
   }
 
   deleteBackup(serverId: string, backupId: string) {
     return this.http.delete(
-      `${this.base}/servers/${serverId}/backups/${backupId}`,
+      `${this.base}/servers/${seg(serverId)}/backups/${seg(backupId)}`,
     );
   }
 
@@ -834,35 +865,37 @@ export class ClientAPI {
 
   listStartupVariables(serverId: string) {
     return this.http.get<FractalList<StartupVariable>>(
-      `${this.base}/servers/${serverId}/startup`,
+      `${this.base}/servers/${seg(serverId)}/startup`,
     );
   }
 
   updateStartupVariable(serverId: string, key: string, value: string) {
     return this.http.put<FractalItem<StartupVariable>>(
-      `${this.base}/servers/${serverId}/startup/variable`,
+      `${this.base}/servers/${seg(serverId)}/startup/variable`,
       { key, value },
     );
   }
 
   // ─── Settings ───
 
-  renameServer(serverId: string, name: string, description?: string) {
+  async renameServer(serverId: string, name: string, description?: string) {
+    // An absent description clears the existing one on the panel; keep it.
+    const kept = description ?? (await this.getServer(serverId)).attributes.description ?? "";
     return this.http.post(
-      `${this.base}/servers/${serverId}/settings/rename`,
-      { name, description },
+      `${this.base}/servers/${seg(serverId)}/settings/rename`,
+      { name, description: kept },
     );
   }
 
   reinstallServer(serverId: string) {
     return this.http.post(
-      `${this.base}/servers/${serverId}/settings/reinstall`,
+      `${this.base}/servers/${seg(serverId)}/settings/reinstall`,
     );
   }
 
   setDockerImage(serverId: string, docker_image: string) {
     return this.http.put(
-      `${this.base}/servers/${serverId}/settings/docker-image`,
+      `${this.base}/servers/${seg(serverId)}/settings/docker-image`,
       { docker_image },
     );
   }
@@ -906,7 +939,7 @@ export class ClientAPI {
 
   deleteApiKey(identifier: string) {
     return this.http.delete(
-      `${this.base}/account/api-keys/${identifier}`,
+      `${this.base}/account/api-keys/${seg(identifier)}`,
     );
   }
 

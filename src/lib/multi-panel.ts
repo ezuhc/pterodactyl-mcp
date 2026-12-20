@@ -23,9 +23,9 @@ const PANEL_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/i;
 
 function parsePanelDefinitions(): PanelDefinition[] {
   const raw = process.env.PTERODACTYL_PANELS;
-  const legacyUrl = process.env.PTERODACTYL_URL;
-  const legacyAppKey = process.env.PTERODACTYL_APP_KEY;
-  const legacyClientKey = process.env.PTERODACTYL_CLIENT_KEY;
+  const legacyUrl = process.env.PTERODACTYL_URL?.trim();
+  const legacyAppKey = process.env.PTERODACTYL_APP_KEY?.trim();
+  const legacyClientKey = process.env.PTERODACTYL_CLIENT_KEY?.trim();
 
   if (raw?.trim()) {
     if (legacyUrl || legacyAppKey || legacyClientKey) {
@@ -47,7 +47,7 @@ function parsePanelDefinitions(): PanelDefinition[] {
         throw new Error(`PTERODACTYL_PANELS[${index}] must be an object.`);
       }
       const value = item as Record<string, unknown>;
-      const id = typeof value.id === "string" ? value.id.trim() : "";
+      const id = typeof value.id === "string" ? value.id.trim().toLowerCase() : "";
       const name = typeof value.name === "string" && value.name.trim() ? value.name.trim() : id;
       const url = typeof value.url === "string" ? value.url.trim() : "";
       const appKey = typeof value.appKey === "string" && value.appKey.trim() ? value.appKey.trim() : undefined;
@@ -62,9 +62,10 @@ function parsePanelDefinitions(): PanelDefinition[] {
       } catch {
         throw new Error(`Invalid URL for panel "${id}".`);
       }
-      if (!["https:", "http:"].includes(parsedUrl.protocol) || parsedUrl.username || parsedUrl.password) {
-        throw new Error(`Panel "${id}" URL must be an HTTP(S) URL without embedded credentials.`);
+      if (!["https:", "http:"].includes(parsedUrl.protocol) || parsedUrl.username || parsedUrl.password || parsedUrl.search || parsedUrl.hash) {
+        throw new Error(`Panel "${id}" URL must be an HTTP(S) URL without embedded credentials, query or fragment.`);
       }
+      if (parsedUrl.protocol === "http:") console.error(`WARNING: panel "${id}" uses http:// - API keys will travel in cleartext.`);
       if (!appKey && !clientKey) {
         throw new Error(`Panel "${id}" must have appKey and/or clientKey.`);
       }
@@ -92,9 +93,12 @@ function parsePanelDefinitions(): PanelDefinition[] {
   } catch {
     throw new Error("PTERODACTYL_URL must be a valid HTTP(S) URL.");
   }
-  if (!["https:", "http:"].includes(parsedUrl.protocol) || parsedUrl.username || parsedUrl.password) {
-    throw new Error("PTERODACTYL_URL must be an HTTP(S) URL without embedded credentials.");
+  if (!["https:", "http:"].includes(parsedUrl.protocol) || parsedUrl.username || parsedUrl.password || parsedUrl.search || parsedUrl.hash) {
+    throw new Error("PTERODACTYL_URL must be an HTTP(S) URL without embedded credentials, query or fragment.");
   }
+  if (parsedUrl.protocol === "http:") console.error("WARNING: PTERODACTYL_URL uses http:// - API keys will travel in cleartext.");
+  if (legacyAppKey && !legacyAppKey.startsWith("ptla_")) throw new Error("PTERODACTYL_APP_KEY must be an Application API key (ptla_*).");
+  if (legacyClientKey && !legacyClientKey.startsWith("ptlc_")) throw new Error("PTERODACTYL_CLIENT_KEY must be a Client API key (ptlc_*).");
   return [{
     id: "default",
     name: "Default panel",
@@ -111,6 +115,7 @@ export class PanelRegistry {
   constructor(definitions: PanelDefinition[]) {
     if (definitions.length === 0) throw new Error("At least one Pterodactyl panel is required.");
     for (const definition of definitions) {
+      definition.id = definition.id.toLowerCase();
       if (this.panels.has(definition.id)) {
         throw new Error(`Duplicate Pterodactyl panel id "${definition.id}".`);
       }
@@ -150,7 +155,7 @@ export class PanelRegistry {
     if (!selected) {
       throw new Error("panel_id is required because multiple hosting panels are configured. Use pterodactyl_list_panels to see valid IDs.");
     }
-    const panel = this.panels.get(selected);
+    const panel = this.panels.get(selected.toLowerCase());
     if (!panel) {
       throw new Error(`Unknown panel_id "${selected}". Use pterodactyl_list_panels to see valid IDs.`);
     }

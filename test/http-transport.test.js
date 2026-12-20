@@ -14,7 +14,7 @@ async function unusedPort() {
 async function startServer(env) {
   const port = await unusedPort();
   const child = spawn(process.execPath, ["dist/index.js", "--port", String(port)], {
-    env: { ...process.env, ...env, PORT: String(port) },
+    env: { ...process.env, DATABASE_URL: "", MCP_BOOTSTRAP_TOKEN: "", MCP_ALLOW_UNAUTHENTICATED: "true", ...env, PORT: String(port) },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let logs = "";

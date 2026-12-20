@@ -50,7 +50,7 @@ async function recordLegacy(coordinator: AgentCoordinator, agent: ActivityActor,
  * Wrap all registered tools: peers have equal access, and every invocation is
  * written to the shared audit timeline for the room and monitoring dashboard.
  */
-export function withAgentAuthorization(server: any, coordinator: AgentCoordinator, onAudit?: (agent: ReturnType<typeof currentAgent> extends infer T ? Exclude<T, undefined> : never, event: { type: string; tool: string; status: string; summary: string }) => Promise<void>): any {
+export function withAgentAuthorization(server: any, coordinator: AgentCoordinator, onAudit?: (agent: ReturnType<typeof currentAgent> extends infer T ? Exclude<T, undefined> : never, event: { type: string; tool: string; status: string; summary: string; projectId?: string }) => Promise<void>): any {
   const originalTool = server.tool.bind(server);
   return new Proxy(server, {
     get(target, property, receiver) {
@@ -65,9 +65,14 @@ export function withAgentAuthorization(server: any, coordinator: AgentCoordinato
             if (!agent) return handler(input, ...rest);
             if (!isToolAllowed(name, agent.role)) throw new Error("This identity is not permitted to execute MCP tools.");
             const summary = JSON.stringify(safeInput(input));
+            // Audit into the project this call actually names, not whichever
+            // project happened to be active before it (input summaries would
+            // otherwise leak across projects).
+            const namedProject = input && typeof input === "object" && typeof (input as { project_id?: unknown }).project_id === "string"
+              ? (input as { project_id: string }).project_id : undefined;
             const startedAt = Date.now();
             try { await recordLegacy(coordinator, agent, { type: "tool_started", tool: name, status: "running", summary: summary?.slice(0, 1200) ?? "{}" }); } catch (auditError) { console.error("Could not record MCP tool start:", auditError); }
-            try { await onAudit?.(agent, { type: "tool_started", tool: name, status: "running", summary: summary?.slice(0, 1000) ?? "{}" }); } catch (auditError) { console.error("Could not write project tool start:", auditError); }
+            try { await onAudit?.(agent, { type: "tool_started", tool: name, status: "running", summary: summary?.slice(0, 1000) ?? "{}", projectId: namedProject }); } catch (auditError) { console.error("Could not write project tool start:", auditError); }
             let result: unknown;
             try {
               result = await handler(input, ...rest);
@@ -75,7 +80,7 @@ export function withAgentAuthorization(server: any, coordinator: AgentCoordinato
               const failureSummary = `${Date.now() - startedAt} ms · ${safeText(error instanceof Error ? error.message : "Tool failed")}`;
               try {
                 await recordLegacy(coordinator, agent, { type: "tool_failed", tool: name, status: "error", summary: failureSummary });
-                await onAudit?.(agent, { type: "tool_failed", tool: name, status: "error", summary: failureSummary });
+                await onAudit?.(agent, { type: "tool_failed", tool: name, status: "error", summary: failureSummary, projectId: namedProject });
               } catch (auditError) {
                 console.error("Failed to persist MCP tool failure audit event:", auditError);
               }
@@ -84,7 +89,7 @@ export function withAgentAuthorization(server: any, coordinator: AgentCoordinato
             try {
               const successSummary = `${Date.now() - startedAt} ms · ${outputSummary(result)}`;
               await recordLegacy(coordinator, agent, { type: "tool_succeeded", tool: name, status: "success", summary: successSummary });
-              await onAudit?.(agent, { type: "tool_succeeded", tool: name, status: "success", summary: successSummary });
+              await onAudit?.(agent, { type: "tool_succeeded", tool: name, status: "success", summary: successSummary, projectId: namedProject });
             } catch (auditError) {
               // The underlying tool already succeeded. Do not misreport it as a
               // failed operation, which could cause an unsafe client retry.

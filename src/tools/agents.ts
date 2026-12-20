@@ -79,7 +79,7 @@ export function registerAgentTools(server: McpServer, coordinator: AgentCoordina
   });
 
   server.tool("task_update", "Update any task's status and publish progress or results. All peers can update the shared task board; every action is visible in activity history.", {
-    task_id: z.string(), status: z.enum(["claimed", "blocked", "review", "done"]), result: z.string().max(30000).optional(),
+    task_id: z.string(), status: z.enum(["open", "claimed", "blocked", "review", "done"]), result: z.string().max(30000).optional(),
   }, async ({ task_id, status, result: taskResult }) => result(await coordinator.updateTask(requireAgent(), task_id, status, taskResult)));
 
   server.tool("knowledge_put", "Add or update shared room knowledge. Every peer can read and update this common project context. Do not store passwords, API keys or tokens.", {

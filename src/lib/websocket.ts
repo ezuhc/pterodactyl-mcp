@@ -16,6 +16,8 @@ export interface ConnectionInfo {
   lastActivity: number;
   historySize: number;
   tokenExpiresApprox: number;
+  latestStats?: string;
+  connected: boolean;
 }
 
 interface WSMessage {
@@ -34,6 +36,9 @@ class ServerWebSocket {
   private lastActivity = 0;
   private tokenRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnecting = false;
+  private latestStats: string | undefined;
+  private lastRefreshAt = 0;
+  private refreshFailures = 0;
 
   constructor(
     private serverId: string,
@@ -58,7 +63,9 @@ class ServerWebSocket {
     return new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(socket, {
         origin: this.panelOrigin,
-        rejectUnauthorized: false,
+        // Verify the Wings certificate. Panels with a self-signed Wings cert
+        // can opt out explicitly with PTERODACTYL_INSECURE_TLS=true.
+        rejectUnauthorized: process.env.PTERODACTYL_INSECURE_TLS !== "true",
       });
       let authed = false;
 
@@ -112,7 +119,9 @@ class ServerWebSocket {
             break;
 
           case "stats":
-            this.push("stats", msg.args?.[0] ?? "");
+            // Stats arrive about once a second; storing them in the console
+            // buffer evicts real output. Keep only the latest snapshot.
+            this.latestStats = msg.args?.[0] ?? "";
             break;
 
           case "daemon message":
@@ -137,6 +146,10 @@ class ServerWebSocket {
       });
 
       ws.on("close", () => {
+        if (!authed) {
+          clearTimeout(timeout);
+          reject(new Error("WebSocket closed before authentication completed"));
+        }
         this.cleanup();
       });
     });
@@ -169,6 +182,8 @@ class ServerWebSocket {
       lastActivity: this.lastActivity,
       historySize: this.history.length,
       tokenExpiresApprox: this.connectedAt + 10 * 60 * 1000,
+      latestStats: this.latestStats,
+      connected: this.isConnected(),
     };
   }
 
@@ -186,8 +201,9 @@ class ServerWebSocket {
       const since = opts.since;
       entries = entries.filter((e) => e.timestamp >= since);
     }
-    if (opts?.lines) {
-      entries = entries.slice(-opts.lines);
+    if (opts?.lines !== undefined) {
+      const lines = Math.max(0, Math.min(10000, Math.floor(opts.lines)));
+      entries = lines === 0 ? [] : entries.slice(-lines);
     }
 
     return entries;
@@ -220,13 +236,17 @@ class ServerWebSocket {
     }
   }
 
-  private scheduleTokenRefresh(): void {
+  private scheduleTokenRefresh(delayMs = 8 * 60 * 1000): void {
+    if (this.tokenRefreshTimer) clearTimeout(this.tokenRefreshTimer);
     // Refresh at 8 minutes to stay ahead of the 10-minute expiry
-    this.tokenRefreshTimer = setTimeout(() => this.refreshToken(), 8 * 60 * 1000);
+    this.tokenRefreshTimer = setTimeout(() => this.refreshToken(), delayMs);
   }
 
   private async refreshToken(): Promise<void> {
     if (this.reconnecting || !this.ws) return;
+    // Repeated "jwt error" events must not hammer the panel for new tokens.
+    if (Date.now() - this.lastRefreshAt < 10_000) return;
+    this.lastRefreshAt = Date.now();
     this.reconnecting = true;
 
     try {
@@ -236,11 +256,15 @@ class ServerWebSocket {
         this.ws.send(
           JSON.stringify({ event: "auth", args: [attrs.token] }),
         );
-        if (this.tokenRefreshTimer) clearTimeout(this.tokenRefreshTimer);
+        this.refreshFailures = 0;
         this.scheduleTokenRefresh();
       }
     } catch {
-      // If refresh fails, the connection will eventually close via jwt error
+      // Retry a few times with backoff instead of giving up until jwt error.
+      this.refreshFailures++;
+      if (this.refreshFailures <= 3 && this.ws) {
+        this.scheduleTokenRefresh(Math.min(60_000, 5_000 * 2 ** this.refreshFailures));
+      }
     } finally {
       this.reconnecting = false;
     }
@@ -251,6 +275,7 @@ class ServerWebSocket {
 
 export class WebSocketManager {
   private connections = new Map<string, ServerWebSocket>();
+  private pending = new Map<string, Promise<void>>();
 
   constructor(
     private clientApi: ClientAPI,
@@ -258,22 +283,36 @@ export class WebSocketManager {
   ) {}
 
   async connect(serverId: string, maxHistory = 2000): Promise<void> {
-    if (this.connections.has(serverId)) {
-      const existing = this.connections.get(serverId)!;
-      if (existing.isConnected()) {
+    // Serialize per server: two simultaneous connects used to both succeed
+    // and leak the first socket (and its refresh timer) off the map.
+    const inFlight = this.pending.get(serverId);
+    if (inFlight) {
+      await inFlight.catch(() => undefined);
+      if (this.connections.get(serverId)?.isConnected()) {
         throw new Error(`Already connected to server ${serverId}`);
       }
-      // Stale connection — remove it
+    }
+    const existing = this.connections.get(serverId);
+    if (existing?.isConnected()) {
+      throw new Error(`Already connected to server ${serverId}`);
+    }
+    if (existing) {
       existing.disconnect();
       this.connections.delete(serverId);
     }
-
-    const conn = new ServerWebSocket(serverId, this.clientApi, this.panelOrigin, maxHistory);
-    await conn.connect();
-    this.connections.set(serverId, conn);
+    const conn = new ServerWebSocket(serverId, this.clientApi, this.panelOrigin, Math.max(100, Math.min(20000, Math.floor(maxHistory) || 2000)));
+    const attempt = conn.connect().then(() => { this.connections.set(serverId, conn); });
+    this.pending.set(serverId, attempt);
+    try {
+      await attempt;
+    } finally {
+      if (this.pending.get(serverId) === attempt) this.pending.delete(serverId);
+    }
   }
 
-  disconnect(serverId: string): void {
+  async disconnect(serverId: string): Promise<void> {
+    const inFlight = this.pending.get(serverId);
+    if (inFlight) await inFlight.catch(() => undefined);
     const conn = this.connections.get(serverId);
     if (!conn) {
       throw new Error(`No connection to server ${serverId}`);
@@ -292,9 +331,9 @@ export class WebSocketManager {
     return count;
   }
 
-  getConnection(serverId: string): ServerWebSocket {
+  getConnection(serverId: string, options?: { allowDisconnected?: boolean }): ServerWebSocket {
     const conn = this.connections.get(serverId);
-    if (!conn || !conn.isConnected()) {
+    if (!conn || (!conn.isConnected() && !options?.allowDisconnected)) {
       throw new Error(
         `No active WebSocket connection to server ${serverId}. Use websocket_connect first.`,
       );
@@ -305,9 +344,7 @@ export class WebSocketManager {
   listConnections(): ConnectionInfo[] {
     const result: ConnectionInfo[] = [];
     for (const conn of this.connections.values()) {
-      if (conn.isConnected()) {
-        result.push(conn.getInfo());
-      }
+      result.push(conn.getInfo());
     }
     return result;
   }
