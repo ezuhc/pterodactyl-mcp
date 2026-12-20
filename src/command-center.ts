@@ -81,6 +81,9 @@ async function initDb() {
     CREATE TABLE IF NOT EXISTS cc_agent_active_projects (agent_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES cc_projects(id) ON DELETE CASCADE, updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
     CREATE TABLE IF NOT EXISTS cc_files (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES cc_projects(id) ON DELETE CASCADE, filename TEXT NOT NULL, content_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, content BYTEA NOT NULL, uploaded_by TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
     CREATE INDEX IF NOT EXISTS cc_files_project_time ON cc_files(project_id, created_at);
+    CREATE TABLE IF NOT EXISTS cc_sessions (token_hash TEXT PRIMARY KEY, identity_id TEXT NOT NULL, identity_name TEXT NOT NULL, role TEXT NOT NULL, access_scope TEXT NOT NULL DEFAULT 'both', credential_fingerprint TEXT NOT NULL DEFAULT '', expires_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now());
+    CREATE INDEX IF NOT EXISTS cc_sessions_expires ON cc_sessions(expires_at);
+    CREATE INDEX IF NOT EXISTS cc_sessions_identity ON cc_sessions(identity_id);
   `);
   const existing = await pool.query("SELECT id FROM cc_projects LIMIT 1");
   if (!existing.rowCount) {
@@ -97,20 +100,121 @@ export async function authenticateCommandCenterToken(token: string): Promise<{id
   await pool.query("UPDATE cc_agents SET last_seen_at=now() WHERE id=$1", [found.rows[0].id]);
   return { id: found.rows[0].id, name: found.rows[0].name, role: "peer", accessScope: parseAccessScope(found.rows[0].access_scope) };
 }
+// ── Browser sessions ────────────────────────────────────────────────────────
+// The dashboard operator token itself is never stored in the browser. Signing
+// in exchanges it once for a random session token kept in an HttpOnly cookie;
+// only its SHA-256 hash is stored here, so a database leak does not hand out
+// live sessions, and signing out (or revoking a peer, or rotating the
+// operator token) kills the session immediately.
+export const SESSION_COOKIE = "ezuhc_cc_session";
+export const REMEMBER_SESSION_SECONDS = 30 * 24 * 60 * 60; // "stay signed in": 30 days
+const SESSION_ONLY_SECONDS = 12 * 60 * 60; // unchecked: browser-session cookie, 12h server cap
+
+export function parseCookieHeader(header: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const part of String(header ?? "").split(";")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    const name = part.slice(0, eq).trim();
+    const raw = part.slice(eq + 1).trim();
+    if (!name || name in out) continue;
+    try { out[name] = decodeURIComponent(raw); } catch { out[name] = raw; }
+  }
+  return out;
+}
+
+export function sessionCookie(value: string, options: { secure: boolean; maxAgeSeconds?: number }): string {
+  const parts = [`${SESSION_COOKIE}=${encodeURIComponent(value)}`, "Path=/", "HttpOnly", "SameSite=Lax"];
+  if (options.secure) parts.push("Secure");
+  if (options.maxAgeSeconds !== undefined) parts.push(`Max-Age=${Math.max(0, Math.floor(options.maxAgeSeconds))}`);
+  return parts.join("; ");
+}
+
+export function clearSessionCookie(secure: boolean): string {
+  return sessionCookie("", { secure, maxAgeSeconds: 0 });
+}
+
+function isSecureRequest(req: Request): boolean {
+  // Render terminates TLS in front of the app, so req.secure alone is false there.
+  const forwarded = String(req.header("x-forwarded-proto") ?? "").split(",")[0].trim().toLowerCase();
+  return Boolean((req as { secure?: boolean }).secure) || forwarded === "https";
+}
+
+type TokenIdentity = { id: string; name: string; role: "owner" | "peer"; accessScope: AccessScope };
+
+async function createSession(identity: TokenIdentity, credential: string, remember: boolean) {
+  const token = randomBytes(32).toString("base64url");
+  const seconds = remember ? REMEMBER_SESSION_SECONDS : SESSION_ONLY_SECONDS;
+  const expiresAt = new Date(Date.now() + seconds * 1000);
+  await pool.query("DELETE FROM cc_sessions WHERE expires_at <= now()");
+  await pool.query(
+    "INSERT INTO cc_sessions(token_hash,identity_id,identity_name,role,access_scope,credential_fingerprint,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7)",
+    [digest(token), identity.id, identity.name, identity.role, identity.accessScope, digest(credential), expiresAt],
+  );
+  return { token, expiresAt };
+}
+
+async function identityFromSession(req: Request): Promise<TokenIdentity | undefined> {
+  const value = parseCookieHeader(req.header("cookie"))[SESSION_COOKIE];
+  if (!value) return undefined;
+  const found = await pool.query(
+    "SELECT identity_id,identity_name,role,access_scope,credential_fingerprint FROM cc_sessions WHERE token_hash=$1 AND expires_at > now()",
+    [digest(value)],
+  );
+  if (!found.rowCount) {
+    await pool.query("DELETE FROM cc_sessions WHERE token_hash=$1", [digest(value)]);
+    return undefined;
+  }
+  const row = found.rows[0];
+  if (row.role === "owner") {
+    // Rotating COMMAND_CENTER_ADMIN_TOKEN must also end saved browser sessions.
+    if (!ADMIN_TOKEN || row.credential_fingerprint !== digest(ADMIN_TOKEN)) {
+      await pool.query("DELETE FROM cc_sessions WHERE token_hash=$1", [digest(value)]);
+      return undefined;
+    }
+    await pool.query("UPDATE cc_sessions SET last_seen_at=now() WHERE token_hash=$1 AND last_seen_at < now() - interval '5 minutes'", [digest(value)]);
+    return { id: "owner", name: "Workspace Owner", role: "owner", accessScope: "both" };
+  }
+  // A peer session only lives as long as the peer itself does.
+  const agent = await pool.query("SELECT id,name,access_scope FROM cc_agents WHERE id=$1", [row.identity_id]);
+  if (!agent.rowCount) {
+    await pool.query("DELETE FROM cc_sessions WHERE identity_id=$1", [row.identity_id]);
+    return undefined;
+  }
+  await pool.query("UPDATE cc_sessions SET last_seen_at=now() WHERE token_hash=$1 AND last_seen_at < now() - interval '5 minutes'", [digest(value)]);
+  return { id: agent.rows[0].id, name: agent.rows[0].name, role: "peer", accessScope: parseAccessScope(agent.rows[0].access_scope) };
+}
+
+async function deleteSession(req: Request) {
+  const value = parseCookieHeader(req.header("cookie"))[SESSION_COOKIE];
+  if (value) await pool.query("DELETE FROM cc_sessions WHERE token_hash=$1", [digest(value)]);
+}
+
 async function authenticate(req: Request, res: Response, adminOnly = false): Promise<(Identity & { accessScope: AccessScope }) | undefined> {
   if (!DATABASE_URL) { res.status(503).json({ error: "The Command Centre database is not configured." }); return; }
   const header = req.header("authorization") ?? "";
   const match = header.match(/^Bearer\s+(.+)$/i);
-  if (!match) { res.status(401).json({ error: "Bearer token required." }); return; }
-  let identity: Awaited<ReturnType<typeof authenticateCommandCenterToken>>;
-  try { identity = await authenticateCommandCenterToken(match[1].trim()); }
-  catch (error) {
+  let identity: TokenIdentity | undefined;
+  try {
+    if (match) {
+      identity = await authenticateCommandCenterToken(match[1].trim());
+    } else if (parseCookieHeader(req.header("cookie"))[SESSION_COOKIE]) {
+      // Cookie auth is ambient, so state-changing requests must also carry a
+      // custom header a cross-site form cannot set (SameSite=Lax is the
+      // first line of defence; this is the second).
+      if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && req.header("x-ezuhc-request") !== "1") {
+        res.status(403).json({ error: "Missing request header." });
+        return;
+      }
+      identity = await identityFromSession(req);
+    }
+  } catch (error) {
     // Without this, a database error here escapes the route handler as an unhandled rejection.
     console.error("Command Centre token check failed:", error instanceof Error ? error.message : error);
     res.status(503).json({ error: "The Command Centre database is temporarily unavailable. Try again in a moment." });
     return;
   }
-  if (!identity) { res.status(401).json({ error: "Invalid or revoked token." }); return; }
+  if (!identity) { res.status(401).json({ error: match ? "Invalid or revoked token." : "Sign in required. Your saved session may have expired." }); return; }
   if (identity.role === "peer" && identity.accessScope === "pterodactyl") { res.status(403).json({ error: "This token is not granted Command Centre access." }); return; }
   if (adminOnly && identity.role !== "owner") { res.status(403).json({ error: "This operation requires the workspace operator token." }); return; }
   return { ...identity, role: identity.role === "owner" ? "admin" : "peer" };
@@ -290,6 +394,49 @@ const app = commandCenterRouter;
 app.use((_req,res,next)=>{res.setHeader("X-Content-Type-Options","nosniff");res.setHeader("X-Frame-Options","DENY");res.setHeader("Referrer-Policy","no-referrer");res.setHeader("Cache-Control","no-store");next();});
 app.get("/dashboard",(_req,res)=>{res.setHeader("Content-Security-Policy","default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");res.sendFile(join(process.cwd(),"public","command-center.html"));});
 
+app.post("/api/session", async (req, res) => {
+  if (req.header("x-ezuhc-request") !== "1") { res.status(403).json({ error: "Missing request header." }); return; }
+  if (!DATABASE_URL) { res.status(503).json({ error: "The Command Centre database is not configured." }); return; }
+  const credential = String(req.body?.token ?? "").trim();
+  const remember = req.body?.remember !== false;
+  if (!credential) { res.status(400).json({ error: "Enter your operator token." }); return; }
+  let identity: TokenIdentity | undefined;
+  try { identity = await authenticateCommandCenterToken(credential); }
+  catch (error) {
+    console.error("Command Centre sign-in failed:", error instanceof Error ? error.message : error);
+    res.status(503).json({ error: "The Command Centre database is temporarily unavailable. Try again in a moment." });
+    return;
+  }
+  if (!identity) { res.status(401).json({ error: "Invalid or revoked token." }); return; }
+  if (identity.role === "peer" && identity.accessScope === "pterodactyl") { res.status(403).json({ error: "This token is not granted Command Centre access." }); return; }
+  try {
+    const session = await createSession(identity, credential, remember);
+    res.setHeader("Set-Cookie", sessionCookie(session.token, {
+      secure: isSecureRequest(req),
+      maxAgeSeconds: remember ? REMEMBER_SESSION_SECONDS : undefined,
+    }));
+    res.json({ success: true, identity, remember, expiresAt: session.expiresAt.toISOString() });
+  } catch (error) {
+    console.error("Command Centre session creation failed:", error instanceof Error ? error.message : error);
+    res.status(503).json({ error: "Could not start a saved session. Try again in a moment." });
+  }
+});
+app.get("/api/session", async (req, res) => {
+  const identity = await authenticate(req, res);
+  if (!identity) return;
+  res.json({ success: true, identity });
+});
+app.post("/api/session/logout", async (req, res) => {
+  // Signing out is idempotent: an already-expired session still clears the cookie.
+  if (parseCookieHeader(req.header("cookie"))[SESSION_COOKIE] && req.header("x-ezuhc-request") !== "1") {
+    res.status(403).json({ error: "Missing request header." });
+    return;
+  }
+  try { if (DATABASE_URL) await deleteSession(req); } catch { /* cookie is cleared either way */ }
+  res.setHeader("Set-Cookie", clearSessionCookie(isSecureRequest(req)));
+  res.json({ success: true });
+});
+
 app.get("/api/projects",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{res.json(await listProjects(identity));}catch(e){res.status(500).json({error:(e as Error).message});}});
 app.post("/api/projects",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{const name=String(req.body?.name??"").trim(),description=String(req.body?.description??"").trim();if(!name||name.length>100||description.length>1000)throw new Error("Project name is required (max 100 chars); description max 1,000 chars.");const projectId=id("project");const client=await pool.connect();try{await client.query("BEGIN");await client.query("INSERT INTO cc_projects(id,name,description) VALUES($1,$2,$3)",[projectId,name,description]);await client.query("INSERT INTO cc_project_members(project_id,agent_id) SELECT $1,id FROM cc_agents WHERE access_scope IN ('command_center','both') ON CONFLICT DO NOTHING",[projectId]);await client.query("COMMIT");}catch(e){await client.query("ROLLBACK");throw e;}finally{client.release();}res.json({id:projectId,name,description});}catch(e){res.status(400).json({error:(e as Error).message});}});
 app.get("/api/projects/:id/snapshot",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{res.json(await getSnapshot(req.params.id,identity));}catch(e){res.status(404).json({error:(e as Error).message});}});
@@ -300,7 +447,7 @@ app.delete("/api/providers/:provider",async(req,res)=>{const identity=await auth
 app.post("/api/providers/:provider/test",async(req,res)=>{const identity=await authenticate(req,res,true);if(!identity)return;const shown=String(req.params.provider).startsWith("router_")?"This router":String(req.params.provider).toUpperCase();try{const provider=safeProvider(req.params.provider),config=await getProvider(provider);if(!config)throw new Error("This provider is not configured yet.");const response=await callProvider(provider,config,[{role:"system",content:"Reply with exactly: OK"},{role:"user",content:"Connection test"}]);res.json({success:true,response:response.slice(0,100)});}catch(e){res.status(400).json({error:e instanceof ProviderError?friendlyFailure(shown,e):(e as Error).message});}});
 app.get("/api/agents",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{const rows=await pool.query("SELECT id,name,access_scope AS \"accessScope\",created_at AS \"createdAt\",last_seen_at AS \"lastSeenAt\" FROM cc_agents ORDER BY created_at");res.json(rows.rows);}catch(e){res.status(500).json({error:(e as Error).message});}});
 app.post("/api/agents",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{res.json(await createPeer(String(req.body?.name??""), req.body?.accessScope ?? identity.accessScope, identity.accessScope));}catch(e){res.status(400).json({error:(e as Error).message});}});
-app.delete("/api/agents/:id",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{if(identity.id===req.params.id)throw new Error("An AI peer cannot revoke its own token.");const q=await pool.query("DELETE FROM cc_agents WHERE id=$1 RETURNING id",[req.params.id]);if(!q.rowCount)throw new Error("AI peer not found.");res.json({success:true});}catch(e){res.status(400).json({error:(e as Error).message});}});
+app.delete("/api/agents/:id",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{if(identity.id===req.params.id)throw new Error("An AI peer cannot revoke its own token.");const q=await pool.query("DELETE FROM cc_agents WHERE id=$1 RETURNING id",[req.params.id]);if(!q.rowCount)throw new Error("AI peer not found.");await pool.query("DELETE FROM cc_sessions WHERE identity_id=$1",[req.params.id]);res.json({success:true});}catch(e){res.status(400).json({error:(e as Error).message});}});
 app.post("/api/projects/:id/activate",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{await assertMember(req.params.id,identity);await setActiveProject(identity.id,req.params.id);res.json({success:true,project_id:req.params.id});}catch(e){res.status(404).json({error:(e as Error).message});}});
 app.get("/api/projects/:id/files",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{await assertMember(req.params.id,identity);res.json(await projectFileList(req.params.id));}catch(e){res.status(404).json({error:(e as Error).message});}});
 app.post("/api/projects/:id/files",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{await assertMember(req.params.id,identity);const filename=String(req.body?.filename??"").replace(/[\\/\r\n]/g,"_").trim();const contentType=String(req.body?.contentType??"application/octet-stream").slice(0,120);const base64=String(req.body?.base64??"");if(!filename||filename.length>180||!base64||base64.length>7000508||!/^[A-Za-z0-9+/]*={0,2}$/.test(base64))throw new Error("A valid filename and Base64 file (maximum 5 MiB) are required.");const bytes=Buffer.from(base64,"base64");if(!bytes.length||bytes.length>5*1024*1024)throw new Error("Files must be between 1 byte and 5 MiB.");const sha256=createHash("sha256").update(bytes).digest("hex"),fileId=id("file");await pool.query("INSERT INTO cc_files(id,project_id,filename,content_type,size_bytes,sha256,content,uploaded_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",[fileId,req.params.id,filename,contentType,bytes.length,sha256,bytes,identity.id]);await addActivity(req.params.id,identity,"file_uploaded",`${filename} · ${bytes.length} bytes`);res.json({id:fileId,filename,contentType,sizeBytes:bytes.length,sha256});}catch(e){res.status(400).json({error:(e as Error).message});}});
@@ -451,5 +598,5 @@ export function registerCommandCenterTools(server: McpServer) {
   server.tool("project_file_download", "Download a file from one project only. Returns Base64 and SHA-256 for integrity verification.", {project_id:z.string(),file_id:z.string()}, async ({project_id,file_id})=>{await requireProject(project_id);const q=await pool.query("SELECT filename,content_type,size_bytes,sha256,content FROM cc_files WHERE project_id=$1 AND id=$2",[project_id,file_id]);if(!q.rowCount)throw new Error("File not found in this project.");const f=q.rows[0];return result({filename:f.filename,content_type:f.content_type,size_bytes:f.size_bytes,sha256:f.sha256,base64:Buffer.from(f.content).toString("base64")});});
   server.tool("project_agent_create", "Create an AI peer with an explicit MCP access scope. Use pterodactyl for server tools, command_center for project collaboration tools, or both for both tool groups. All peers use the same MCP URL.", {name:z.string().min(1).max(80),access_scope:z.enum(["pterodactyl","command_center","both"]).optional()}, async ({name,access_scope})=>{actor();const creator=currentAgent()?.accessScope??"command_center";return result(await createPeer(name,access_scope??creator,creator));});
   server.tool("project_agent_list", "List registered AI peers. Tokens are never returned.", {}, async ()=>{actor();const q=await pool.query("SELECT id,name,access_scope,created_at,last_seen_at FROM cc_agents ORDER BY created_at");return result(q.rows);});
-  server.tool("project_agent_revoke", "Revoke another AI peer's token. A peer cannot revoke itself.", {agent_id:z.string()}, async ({agent_id})=>{const identity=actor();if(identity.id===agent_id)throw new Error("A peer cannot revoke itself.");const q=await pool.query("DELETE FROM cc_agents WHERE id=$1 RETURNING id",[agent_id]);if(!q.rowCount)throw new Error("AI peer not found.");return result({success:true,revoked_agent_id:agent_id});});
+  server.tool("project_agent_revoke", "Revoke another AI peer's token. A peer cannot revoke itself.", {agent_id:z.string()}, async ({agent_id})=>{const identity=actor();if(identity.id===agent_id)throw new Error("A peer cannot revoke itself.");const q=await pool.query("DELETE FROM cc_agents WHERE id=$1 RETURNING id",[agent_id]);if(!q.rowCount)throw new Error("AI peer not found.");await pool.query("DELETE FROM cc_sessions WHERE identity_id=$1",[agent_id]);return result({success:true,revoked_agent_id:agent_id});});
 }
