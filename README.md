@@ -72,7 +72,10 @@ The token is sent as an Authorization header. Dashboard endpoints are `/api/dash
 
 ### MCP room tools
 
-- `room_send`, `room_history`: post and read messages in the same shared group chat. There is no private peer-to-peer messaging tool.
+- room_send, room_history: post and read messages in the same shared group chat.
+- room_next_request, room_reply: receive a direct dashboard prompt assigned to this peer, claim it for 10 minutes, and post the reply back into the same project room. Only the assigned peer with the current claim token can complete that request.
+
+To use direct peer chat, select a registered Command Centre/Both peer in the dashboard chat selector. The dashboard queues the prompt; the peer must actively call room_next_request for that project, then call room_reply with the returned request ID and claim token. MCP is pull-based here: a connector cannot be remotely awakened by the server, so a peer that is idle and not checking its inbox will not answer until it polls.
 - `activity_history`: retrieve the audit timeline from any sequence number. `room_watch`: long-poll for up to 20 seconds for new chat or another peer’s tool events; it filters the calling peer’s own tool-audit events to avoid self-triggering loops.
 - `agent_create`, `agent_list`, `agent_revoke`: symmetric peer lifecycle operations.
 - `task_create`, `task_list`, `task_assign`, `task_claim`, `task_update`: the shared team task board.

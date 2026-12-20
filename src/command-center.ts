@@ -79,6 +79,25 @@ async function initDb() {
     ALTER TABLE cc_provider_configs ADD COLUMN IF NOT EXISTS base_url TEXT;
     ALTER TABLE cc_provider_configs ADD COLUMN IF NOT EXISTS display_name TEXT;
     CREATE TABLE IF NOT EXISTS cc_agent_active_projects (agent_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES cc_projects(id) ON DELETE CASCADE, updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
+    CREATE TABLE IF NOT EXISTS cc_agent_requests (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES cc_projects(id) ON DELETE CASCADE,
+      target_agent_id TEXT NOT NULL REFERENCES cc_agents(id) ON DELETE CASCADE,
+      requested_by TEXT NOT NULL,
+      requested_by_name TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','claimed','completed')),
+      claimed_by TEXT,
+      claim_token TEXT,
+      attempt_count INTEGER NOT NULL DEFAULT 0,
+      claimed_at TIMESTAMPTZ,
+      lease_expires_at TIMESTAMPTZ,
+      response TEXT,
+      completed_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS cc_agent_requests_target_status ON cc_agent_requests(target_agent_id,project_id,status,created_at);
     CREATE TABLE IF NOT EXISTS cc_files (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES cc_projects(id) ON DELETE CASCADE, filename TEXT NOT NULL, content_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, content BYTEA NOT NULL, uploaded_by TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
     CREATE INDEX IF NOT EXISTS cc_files_project_time ON cc_files(project_id, created_at);
   `);
@@ -317,10 +336,64 @@ app.post("/api/projects/:id/chat", async (req, res) => {
     const project = await assertMember(projectId, identity);
     const body = String(req.body?.body ?? "").trim();
     if (!body || body.length > 10000) throw new Error("Enter a message between 1 and 10,000 characters.");
-    const provider = safeProvider(req.body?.provider);
+    const requestedTarget = String(req.body?.provider ?? "");
     const mode = String(req.body?.mode ?? "single");
     if (!["single", "team", "all"].includes(mode)) throw new Error("Unsupported execution mode.");
     const fallback = req.body?.fallback !== false;
+
+    // MCP peers are pull-based: queue a direct request for the selected peer.
+    // The peer must be active and call room_next_request; the server cannot wake an MCP client.
+    if (requestedTarget.startsWith("agent:")) {
+      if (mode !== "single") throw new Error("MCP peers support Selected AI only. Choose an API model for team or all-provider mode.");
+      const agentId = requestedTarget.slice("agent:".length);
+      if (!/^agent_[a-f0-9]{20}$/.test(agentId)) throw new Error("Invalid MCP peer selection.");
+      const target = await pool.query(
+        "SELECT a.id,a.name FROM cc_agents a JOIN cc_project_members m ON m.agent_id=a.id WHERE a.id=$1 AND m.project_id=$2 AND a.access_scope IN ('command_center','both')",
+        [agentId, projectId],
+      );
+      if (!target.rowCount) throw new Error("That MCP peer is not enrolled in this project or does not have Command Centre access.");
+
+      const requestId = id("request");
+      const messageId = id("msg");
+      const targetName = String(target.rows[0].name);
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query(
+          "INSERT INTO cc_agent_requests(id,project_id,target_agent_id,requested_by,requested_by_name,prompt) VALUES($1,$2,$3,$4,$5,$6)",
+          [requestId, projectId, agentId, identity.id, identity.name, body],
+        );
+        await client.query(
+          "INSERT INTO cc_messages(id,project_id,sender_id,sender_name,body,kind,provider) VALUES($1,$2,$3,$4,$5,$6,$7)",
+          [messageId, projectId, "user", "You", body, "user", "agent:" + agentId],
+        );
+        await client.query(
+          "INSERT INTO cc_activity(project_id,actor_id,actor_name,type,summary) VALUES($1,$2,$3,$4,$5)",
+          [projectId, identity.id, identity.name, "agent_request_queued", "Queued a request for " + targetName + " · " + requestId],
+        );
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw error;
+      } finally {
+        client.release();
+      }
+      res.json({
+        project: project.name,
+        mode: "single",
+        ok: true,
+        pending: true,
+        request_id: requestId,
+        agent_id: agentId,
+        agent_name: targetName,
+        outputs: [],
+        report: null,
+        notes: ["Queued for " + targetName + ". The peer must be active and call room_next_request for this project to claim and answer it."],
+      });
+      return;
+    }
+
+    const provider = safeProvider(requestedTarget);
 
     // Validate everything that can be validated BEFORE saving the message, so a rejected request leaves no orphan message behind.
     const ready = await configuredProviders();
@@ -438,6 +511,101 @@ export function registerCommandCenterTools(server: McpServer) {
   });
   server.tool("project_select", "Select the project whose MCP tool activity should appear in its timeline. This does not mix or copy any project context.", { project_id:z.string() }, async ({project_id}) => { const {project}=await requireProject(project_id); return result({selected_project:project}); });
   server.tool("room_send", "Post a message to exactly one project's shared AI room. Always specify project_id; other projects are never included.", {project_id:z.string(),body:z.string().min(1).max(10000)}, async ({project_id,body}) => { const {identity}=await requireProject(project_id); return result(await addMessage(project_id,identity,body,"chat")); });
+
+  server.tool("room_next_request", "Check your assigned request queue in this project. This is pull-based: the dashboard cannot wake an MCP client. Call this when beginning work and whenever you are ready for another queued request. If has_request is true, read the project_context and prompt, do the requested work, then call room_reply with the request_id, claim_token and your answer. Claims are leased for 10 minutes; an expired claim can be retried.", {project_id:z.string()}, async ({project_id}) => {
+    const {identity,project}=await requireProject(project_id);
+    const claimToken=randomBytes(32).toString("base64url");
+    const client=await pool.connect();
+    let request:any;
+    try {
+      await client.query("BEGIN");
+      const picked=await client.query(
+        "SELECT id,prompt,requested_by_name,created_at FROM cc_agent_requests WHERE target_agent_id=$1 AND project_id=$2 AND (status='pending' OR (status='claimed' AND lease_expires_at < now())) ORDER BY created_at ASC,id ASC LIMIT 1 FOR UPDATE SKIP LOCKED",
+        [identity.id,project_id],
+      );
+      if (!picked.rowCount) {
+        await client.query("COMMIT");
+        return result({has_request:false,project_id,project_name:project.name});
+      }
+      request=picked.rows[0];
+      await client.query(
+        "UPDATE cc_agent_requests SET status='claimed',claimed_by=$2,claim_token=$3,attempt_count=attempt_count+1,claimed_at=now(),lease_expires_at=now()+interval '10 minutes',updated_at=now() WHERE id=$1",
+        [request.id,identity.id,claimToken],
+      );
+      await client.query(
+        "INSERT INTO cc_activity(project_id,actor_id,actor_name,type,summary) VALUES($1,$2,$3,$4,$5)",
+        [project_id,identity.id,identity.name,"agent_request_claimed",identity.name + " claimed request " + request.id + "."],
+      );
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+    const context=await projectContext(project_id);
+    return result({
+      has_request:true,
+      project_id,
+      project_name:project.name,
+      request_id:request.id,
+      requested_by:request.requested_by_name,
+      prompt:request.prompt,
+      project_context:context,
+      claim_token:claimToken,
+      lease_seconds:600,
+    });
+  });
+
+  server.tool("room_reply", "Submit your answer to a request you claimed with room_next_request. Use the same project_id, request_id and claim_token returned by that tool. Only the assigned peer holding the current unexpired claim can answer. Repeated submissions after completion are idempotent.", {
+    project_id:z.string(),
+    request_id:z.string().regex(/^request_[a-f0-9]{20}$/),
+    claim_token:z.string().min(32).max(128),
+    body:z.string().min(1).max(20000),
+  }, async ({project_id,request_id,claim_token,body}) => {
+    const {identity}=await requireProject(project_id);
+    const clean=body.trim();
+    if(!clean) throw new Error("Your reply cannot be empty.");
+    const client=await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const found=await client.query(
+        "SELECT target_agent_id,status,claimed_by,claim_token,response,(lease_expires_at > now()) AS lease_active FROM cc_agent_requests WHERE id=$1 AND project_id=$2 FOR UPDATE",
+        [request_id,project_id],
+      );
+      if(!found.rowCount) throw new Error("Request not found in this project.");
+      const request=found.rows[0];
+      if(request.target_agent_id!==identity.id) throw new Error("This request was assigned to a different peer.");
+      if(request.status==="completed") {
+        if(request.claimed_by!==identity.id) throw new Error("This request has already been completed.");
+        await client.query("COMMIT");
+        return result({success:true,already_completed:true,request_id,response:request.response});
+      }
+      if(request.status!=="claimed" || request.claimed_by!==identity.id) throw new Error("Claim this request with room_next_request before replying.");
+      if(request.claim_token!==claim_token) throw new Error("This claim has been replaced. Call room_next_request again before replying.");
+      if(!request.lease_active) throw new Error("Your request claim expired. Call room_next_request to reclaim it before replying.");
+      const messageId=id("msg");
+      const message=await client.query(
+        "INSERT INTO cc_messages(id,project_id,sender_id,sender_name,body,kind,provider) VALUES($1,$2,$3,$4,$5,'assistant',$6) RETURNING id,sender_id,sender_name,body,kind,provider,created_at",
+        [messageId,project_id,identity.id,identity.name,clean,"agent:" + identity.id],
+      );
+      await client.query(
+        "UPDATE cc_agent_requests SET status='completed',response=$1,completed_at=now(),updated_at=now() WHERE id=$2",
+        [clean,request_id],
+      );
+      await client.query(
+        "INSERT INTO cc_activity(project_id,actor_id,actor_name,type,summary) VALUES($1,$2,$3,$4,$5)",
+        [project_id,identity.id,identity.name,"agent_request_completed",identity.name + " answered request " + request_id + "."],
+      );
+      await client.query("COMMIT");
+      return result({success:true,already_completed:false,request_id,message:message.rows[0]});
+    } catch(error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
   server.tool("room_history", "Read recent messages from exactly one project room.", {project_id:z.string(),limit:z.number().int().min(1).max(250).optional()}, async ({project_id,limit}) => { await requireProject(project_id); const q=await pool.query("SELECT id,sender_id,sender_name,body,kind,provider,created_at FROM cc_messages WHERE project_id=$1 ORDER BY created_at DESC LIMIT $2",[project_id,limit??100]); return result(q.rows.reverse()); });
   server.tool("room_watch", "Wait up to 12 seconds for new project activity. Pass after_seq from the previous result to continue.", {project_id:z.string(),after_seq:z.number().int().min(0).optional()}, async ({project_id,after_seq}) => { await requireProject(project_id); let rows:any[]=[]; for(let i=0;i<6;i++){const q=await pool.query("SELECT seq,type,actor_name AS actor,summary,created_at FROM cc_activity WHERE project_id=$1 AND seq>$2 ORDER BY seq LIMIT 100",[project_id,after_seq??0]);rows=q.rows;if(rows.length)break;await new Promise(r=>setTimeout(r,1800));}return result({project_id,events:rows,last_seq:rows.at(-1)?.seq??after_seq??0}); });
   server.tool("activity_history", "Read the activity timeline for one project, including AI MCP tool calls, messages, task changes and report publications.", {project_id:z.string(),after_seq:z.number().int().min(0).optional(),limit:z.number().int().min(1).max(500).optional()}, async ({project_id,after_seq,limit}) => { await requireProject(project_id); const q=await pool.query("SELECT seq,type,actor_name AS actor,summary,created_at FROM cc_activity WHERE project_id=$1 AND seq>$2 ORDER BY seq LIMIT $3",[project_id,after_seq??0,limit??100]);return result(q.rows); });
