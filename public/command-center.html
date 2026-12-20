@@ -224,6 +224,25 @@ textarea{resize:none;min-height:46px;max-height:200px;line-height:1.55}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 
+
+/* AI picker: reliable touch dropdown for tablet browsers */
+.ai-picker{position:relative;min-width:0;z-index:30}
+.ai-picker-trigger{width:100%;min-height:42px;display:flex;align-items:center;gap:10px;text-align:left;padding:9px 12px;border:1px solid var(--line-2);border-radius:var(--radius-sm);background:linear-gradient(145deg,#172b43,#0d1929);color:var(--text);box-shadow:inset 0 1px 0 #ffffff12,0 5px 14px #0003;touch-action:manipulation}
+.ai-picker-trigger:focus-visible{outline:2px solid #4ade80;outline-offset:2px}
+.ai-picker-trigger[aria-expanded="true"]{border-color:#4ade80aa;box-shadow:0 0 0 3px #4ade8018,inset 0 1px 0 #ffffff12}
+.ai-picker-icon{width:25px;height:25px;flex:none;border-radius:8px;display:grid;place-items:center;background:linear-gradient(145deg,#25634d,#244b76);color:#c8ffe0;font-size:12px}
+.ai-picker-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:750}
+.ai-picker-chevron{color:var(--muted);font-size:14px;transition:transform .15s}
+.ai-picker-trigger[aria-expanded="true"] .ai-picker-chevron{transform:rotate(180deg)}
+.ai-picker-menu{position:absolute;left:0;right:0;top:calc(100% + 7px);z-index:100;display:none;max-height:min(48vh,300px);overflow:auto;padding:6px;border:1px solid var(--line-2);border-radius:12px;background:#101c2c;box-shadow:0 18px 42px #000b,inset 0 1px 0 #ffffff12}
+.ai-picker.open .ai-picker-menu{display:block}
+.ai-picker-option{display:flex;align-items:center;gap:9px;width:100%;min-height:40px;padding:9px 10px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--text);text-align:left;font-size:11px;touch-action:manipulation}
+.ai-picker-option:hover,.ai-picker-option[aria-selected="true"]{background:#24415b;border-color:#4ade803d}
+.ai-picker-option .ai-picker-check{margin-left:auto;color:var(--green);font-weight:900}
+.ai-picker-empty{padding:12px 10px;color:var(--muted);font-size:10px;line-height:1.5}
+.ai-picker-native{position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important;opacity:0!important;pointer-events:none!important}
+@media(max-width:860px){.ai-picker-trigger{min-height:46px;padding:10px 12px}.ai-picker-option{min-height:44px;font-size:12px}.ai-picker-menu{max-height:45vh}}
+
 </style></head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
@@ -415,4 +434,37 @@ $("addTask").onclick=async()=>{if(!activeProject)return;const title=prompt("Task
 $("uploadFile").onclick=()=>{if(activeProject)$("filePicker").click();};$("filePicker").onchange=async()=>{const file=$("filePicker").files?.[0];if(!file)return;if(file.size>5*1024*1024){toast("Maximum file size is 5 MiB.","error");$("filePicker").value="";return;}try{const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error("Could not read file."));reader.readAsDataURL(file);});await api(`/api/projects/${activeProject}/files`,{method:"POST",body:JSON.stringify({filename:file.name,contentType:file.type||"application/octet-stream",base64:String(data).split(",")[1]})});await refresh();}catch(e){toast(e.message,"error");}finally{$("filePicker").value="";}};
 $("modalClose").onclick=closeModal;$("modal").addEventListener("click",e=>{if(e.target===$("modal"))closeModal();});document.addEventListener("keydown",e=>{if(e.key==="Escape"&&$("modal").style.display==="grid")closeModal();});$("chatInput").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();$("chatForm").requestSubmit();}});$("chatInput").addEventListener("input",autosize);$("token").focus();
 })();
-</script></body></html>
+</script>
+<script>
+(()=>{
+  const select=document.getElementById('chatProvider');
+  if(!select || select.dataset.aiPickerReady==='1') return;
+  select.dataset.aiPickerReady='1';
+  const wrap=document.createElement('div'); wrap.className='ai-picker';
+  const trigger=document.createElement('button'); trigger.type='button'; trigger.className='ai-picker-trigger';
+  trigger.setAttribute('aria-haspopup','listbox'); trigger.setAttribute('aria-expanded','false');
+  const icon=document.createElement('span'); icon.className='ai-picker-icon'; icon.textContent='✦';
+  const label=document.createElement('span'); label.className='ai-picker-label';
+  const chevron=document.createElement('span'); chevron.className='ai-picker-chevron'; chevron.textContent='⌄';
+  trigger.append(icon,label,chevron);
+  const menu=document.createElement('div'); menu.className='ai-picker-menu'; menu.setAttribute('role','listbox'); menu.setAttribute('aria-label','Choose AI connection');
+  wrap.append(trigger,menu); select.parentNode.insertBefore(wrap,select); wrap.append(select); select.classList.add('ai-picker-native');
+  let activeIndex=0;
+  const options=()=>Array.from(select.options).filter(o=>!o.disabled);
+  const close=()=>{wrap.classList.remove('open');trigger.setAttribute('aria-expanded','false');};
+  const open=()=>{render();wrap.classList.add('open');trigger.setAttribute('aria-expanded','true');const current=options().findIndex(o=>o.value===select.value);activeIndex=Math.max(0,current);const active=menu.querySelectorAll('.ai-picker-option')[activeIndex];active?.scrollIntoView({block:'nearest'});};
+  const choose=(opt)=>{if(!opt)return;select.value=opt.value;select.dispatchEvent(new Event('input',{bubbles:true}));select.dispatchEvent(new Event('change',{bubbles:true}));sync();close();trigger.focus();};
+  function sync(){const selected=options().find(o=>o.value===select.value);label.textContent=selected?selected.textContent.trim():'Choose an AI connection';trigger.title=selected?selected.textContent.trim():'No connected AI models';trigger.setAttribute('aria-label',selected?`AI connection: ${selected.textContent.trim()}`:'Choose an AI connection');}
+  function render(){menu.replaceChildren();const list=options();if(!list.length){const empty=document.createElement('div');empty.className='ai-picker-empty';empty.textContent='No connected AI models found. Add or configure a provider in AI Connections first.';menu.append(empty);return;}list.forEach((opt,index)=>{const b=document.createElement('button');b.type='button';b.className='ai-picker-option';b.setAttribute('role','option');b.setAttribute('aria-selected',String(opt.value===select.value));b.textContent=opt.textContent.trim();if(opt.value===select.value){const check=document.createElement('span');check.className='ai-picker-check';check.textContent='✓';b.append(check);}b.addEventListener('click',()=>choose(opt));b.addEventListener('pointerdown',e=>e.stopPropagation());menu.append(b);});}
+  trigger.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();wrap.classList.contains('open')?close():open();});
+  trigger.addEventListener('keydown',e=>{const list=options();if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(!wrap.classList.contains('open'))open();else{activeIndex=(activeIndex+(e.key==='ArrowDown'?1:-1)+Math.max(list.length,1))%Math.max(list.length,1);menu.querySelectorAll('.ai-picker-option')[activeIndex]?.focus();}}else if(e.key==='Enter'||e.key===' '){e.preventDefault();if(wrap.classList.contains('open'))choose(list[activeIndex]);else open();}else if(e.key==='Escape'){close();}});
+  menu.addEventListener('keydown',e=>{const list=options();if(e.key==='Escape'){e.preventDefault();close();trigger.focus();}else if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();activeIndex=(activeIndex+(e.key==='ArrowDown'?1:-1)+Math.max(list.length,1))%Math.max(list.length,1);menu.querySelectorAll('.ai-picker-option')[activeIndex]?.focus();}else if(e.key==='Enter'){e.preventDefault();choose(list[activeIndex]);}});
+  document.addEventListener('click',e=>{if(!wrap.contains(e.target))close();});
+  select.addEventListener('change',()=>{sync();if(wrap.classList.contains('open'))render();});
+  new MutationObserver(()=>{sync();if(wrap.classList.contains('open'))render();}).observe(select,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','label','value']});
+  window.addEventListener('resize',()=>{if(wrap.classList.contains('open'))close();});
+  sync();
+})();
+</script>
+
+</body></html>
