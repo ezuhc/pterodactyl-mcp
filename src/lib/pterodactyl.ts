@@ -545,6 +545,55 @@ export class ClientAPI {
     );
   }
 
+  /**
+   * Upload binary bytes to a server directory through the panel's signed
+   * Wings upload URL. The signed URL and panel API key never leave this
+   * process: callers only learn success, size and hash from the tool layer.
+   */
+  async uploadFile(
+    serverId: string,
+    directory: string,
+    filename: string,
+    bytes: Uint8Array,
+    contentType = "application/octet-stream",
+  ): Promise<void> {
+    const { attributes } = await this.getUploadUrl(serverId);
+    let url: URL;
+    try {
+      url = new URL(attributes.url);
+    } catch {
+      throw new Error("The panel returned an invalid upload URL.");
+    }
+    if (url.protocol !== "https:" && url.protocol !== "http:") {
+      throw new Error("The panel returned an invalid upload URL.");
+    }
+    url.searchParams.set("directory", directory);
+    const form = new FormData();
+    const copy = bytes.buffer.slice(
+      bytes.byteOffset,
+      bytes.byteOffset + bytes.byteLength,
+    ) as ArrayBuffer;
+    form.append("files", new Blob([copy], { type: contentType }), filename);
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        body: form,
+        signal: AbortSignal.timeout(Math.max(PANEL_TIMEOUT_MS, 120000)),
+      });
+    } catch (error) {
+      if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+        throw new Error("The upload to Wings did not finish in time. Check whether the file arrived before retrying.");
+      }
+      throw new Error("The upload to Wings failed before completion. Check whether the file arrived before retrying.");
+    }
+    if (!res.ok) {
+      const text = (await res.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 500);
+      throw new Error(`Wings upload failed (${res.status})${text ? `: ${text}` : ""}`);
+    }
+    await res.arrayBuffer().catch(() => undefined);
+  }
+
   writeFile(serverId: string, file: string, content: string) {
     return this.http.postRaw(
       `${this.base}/servers/${seg(serverId)}/files/write`,

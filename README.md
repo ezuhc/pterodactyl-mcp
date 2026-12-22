@@ -7,6 +7,7 @@ MCP server for managing one or more Pterodactyl hosting accounts through one end
 - One MCP endpoint can operate multiple Pterodactyl panels.
 - Application API tools manage panel users, servers, nodes, locations, eggs, databases and allocations.
 - Client API tools manage servers, files, backups, schedules, databases and subusers.
+- `upload_file` uploads binary files (up to 16 MiB, Base64) such as plugin jars straight to a server directory through the panel's signed Wings upload URL, which stays server-side; an optional SHA-256 is verified before upload.
 - WebSocket console streaming with per-panel connection isolation.
 - Read-only cross-panel server discovery with exact panel/server routing.
 - Integrated EzUHC AI Command Centre on the same Render service and the same `/mcp` endpoint, with per-AI access scopes: Pterodactyl only, Command Centre only, or Both.

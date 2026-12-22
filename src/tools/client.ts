@@ -1,7 +1,43 @@
+import { createHash } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { PterodactylClient } from "../lib/pterodactyl.js";
 import { attrs, attrsList, json, error } from "./helpers.js";
+
+const MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
+const MAX_UPLOAD_BASE64 = Math.ceil(MAX_UPLOAD_BYTES / 3) * 4;
+
+/** Normalise an absolute server directory, rejecting traversal. */
+function cleanUploadDirectory(directory: string): string {
+  const value = directory.trim();
+  if (!value.startsWith("/") || value.includes("\0") || value.includes("\\")) {
+    throw new Error("Directory must be an absolute server path such as /plugins.");
+  }
+  const parts: string[] = [];
+  for (const part of value.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") throw new Error("Directory must not contain .. traversal.");
+    parts.push(part);
+  }
+  return parts.length ? `/${parts.join("/")}` : "/";
+}
+
+/** A single file name only: no separators, no traversal, no NUL. */
+function cleanUploadFilename(filename: string): string {
+  const value = filename.trim();
+  if (
+    !value ||
+    value.length > 255 ||
+    value === "." ||
+    value === ".." ||
+    value.includes("/") ||
+    value.includes("\\") ||
+    value.includes("\0")
+  ) {
+    throw new Error("Filename must be a single file name without path separators.");
+  }
+  return value;
+}
 
 export function registerClientTools(
   server: McpServer,
@@ -154,6 +190,53 @@ export function registerClientTools(
       try {
         await ptero.client.writeFile(server_id, file, content);
         return json({ success: true, file });
+      } catch (e) {
+        return error(e);
+      }
+    },
+  );
+
+  server.tool(
+    "upload_file",
+    "Upload a binary file (for example a plugin jar) to a directory on the server. Supply standard Base64 bytes; maximum 16 MiB. The panel's signed upload URL stays server-side and is never returned. Overwrites a file with the same name in that directory.",
+    {
+      server_id: z.string().describe("Server identifier"),
+      directory: z.string().describe("Target directory on server, e.g. /plugins"),
+      filename: z.string().min(1).max(255).describe("File name only, no path separators"),
+      base64: z.string().min(4).max(MAX_UPLOAD_BASE64).describe("Standard Base64 file bytes"),
+      content_type: z.string().max(120).optional().describe("MIME type, defaults to application/octet-stream"),
+      expected_sha256: z.string().regex(/^[a-f0-9]{64}$/).optional().describe("Optional lowercase hex SHA-256; upload is refused if the bytes do not match"),
+    },
+    async ({ server_id, directory, filename, base64, content_type, expected_sha256 }) => {
+      try {
+        const cleanDirectory = cleanUploadDirectory(directory);
+        const cleanFilename = cleanUploadFilename(filename);
+        if (base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) {
+          throw new Error("File data must be valid standard Base64.");
+        }
+        const bytes = Buffer.from(base64, "base64");
+        if (!bytes.length || bytes.length > MAX_UPLOAD_BYTES || bytes.toString("base64") !== base64) {
+          throw new Error("File data must be canonical Base64 between 1 byte and 16 MiB.");
+        }
+        const sha256 = createHash("sha256").update(bytes).digest("hex");
+        if (expected_sha256 && expected_sha256 !== sha256) {
+          throw new Error("SHA-256 mismatch: the supplied bytes do not match expected_sha256, so nothing was uploaded.");
+        }
+        await ptero.client.uploadFile(
+          server_id,
+          cleanDirectory,
+          cleanFilename,
+          bytes,
+          content_type ?? "application/octet-stream",
+        );
+        return json({
+          success: true,
+          directory: cleanDirectory,
+          filename: cleanFilename,
+          path: cleanDirectory === "/" ? `/${cleanFilename}` : `${cleanDirectory}/${cleanFilename}`,
+          size_bytes: bytes.length,
+          sha256,
+        });
       } catch (e) {
         return error(e);
       }
