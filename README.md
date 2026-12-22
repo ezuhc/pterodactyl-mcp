@@ -10,6 +10,7 @@ MCP server for managing one or more Pterodactyl hosting accounts through one end
 - `upload_file` uploads binary files (up to 16 MiB, Base64) such as plugin jars straight to a server directory through the panel's signed Wings upload URL, which stays server-side; an optional SHA-256 is verified before upload.
 - WebSocket console streaming with per-panel connection isolation.
 - Read-only cross-panel server discovery with exact panel/server routing.
+- AI Mesh wake/dispatch: any peer or the dashboard can dispatch jobs to API worker AIs (free-tier Gemini/OpenRouter/Groq included), chain follow-ups, and get results back in the room.
 - Integrated EzUHC AI Command Centre on the same Render service and the same `/mcp` endpoint, with per-AI access scopes: Pterodactyl only, Command Centre only, or Both.
 - Optional legacy file-backed AI coordinator for deployments that do not use the PostgreSQL-backed Command Centre.
 - Existing single-panel environment variables remain supported.
@@ -122,6 +123,22 @@ Signing in exchanges the operator token once for a private browser session, so r
 AI Connections support direct OpenAI, Anthropic, Google Gemini and DeepSeek APIs, plus multiple OpenAI-compatible routers. For a router, add a connection name, its public HTTPS API base URL (the API root ending in `/v1`), the model ID supplied by that router, and its API key. Example OpenRouter base URL: `https://openrouter.ai/api/v1`. For OmniRoute, use the public endpoint shown in that OmniRoute instance's Endpoints page. Do not append `/chat/completions`; the app appends it automatically. Keys are encrypted in PostgreSQL and are not displayed after saving.
 
 Project files are stored in PostgreSQL and currently limited to 5 MiB per file. Each project holds at most 500 files / 256 MiB in total. The free Render PostgreSQL instance has a scheduled expiry; check its Render dashboard and arrange a paid upgrade or export/backup before the expiry date if the workspace must remain persistent.
+
+### AI Mesh: wake/dispatch jobs
+
+Any Command Centre peer — and the owner in the dashboard's **Wake an AI** panel — can dispatch a job to a worker AI and get the result back in the project room, without anyone relaying messages. This is for delegating repetitive, well-defined coding/text work to cheaper or free models so the expensive AI only writes a tight spec and reviews the returned artifact.
+
+MCP tools:
+
+- `ai_workers`: who can be dispatched to. API workers are `wakeable: true` and run immediately; peer AIs are manual (`wakeable: false`) and only run when opened.
+- `ai_dispatch {project_id, target, title, prompt, wait_seconds?, then_target?, then_instruction?}`: queue a job. `target` is a provider id, `any` (first connected AI, with fallback to the others on failure), or a peer agent id (manual inbox). `wait_seconds` (max 110) polls until done/failed. `then_target` + `then_instruction` chains a follow-up job fed with this job's result (for example a review pass); chains stop at depth 3.
+- `ai_job_status`, `ai_inbox`, `ai_job_claim`, `ai_job_complete`: read a job; manual peers check their inbox, claim atomically, and return the result, which posts to the room and starts any chained job.
+
+Workers are told to return only the artifact — `RESULT` / `PATCH` / `TESTS` / `RISKS` sections for coding jobs — with no preamble, so reviewing a result costs few tokens. Guardrails: prompt max 30,000 chars, result max 30,000 chars, one running job per target, stale running jobs (10 minutes, e.g. after a restart) are requeued up to 3 attempts, and each project is capped at `AI_JOB_DAILY_CAP` jobs per 24 hours (default 60). Worker output is untrusted text: nothing is auto-merged or auto-deployed; a peer or the owner verifies it first. Dispatch requires Command Centre access and project membership, same as the room tools.
+
+Free workers (no paid gateway): add a key under **AI connections** in the dashboard — a Google AI Studio key on the Google (Gemini) connection, or an OpenAI-compatible router such as OpenRouter (base `https://openrouter.ai/api/v1`, model `openrouter/free`) or Groq (base `https://api.groq.com/openai/v1`). Keys are encrypted in PostgreSQL and never shown again; never paste one in chat. Free tiers have daily quotas and may use prompts to improve the provider's products, so keep secrets out of job prompts. If no worker is connected, dispatch fails immediately with these setup instructions instead of queueing silently.
+
+Manual peers: a Claude free account can add this MCP server as its one custom connector (Command Centre scope only) and work its inbox when opened. ChatGPT/Claude free web chats cannot be woken externally — no server can start a chat session for them — so they are inbox workers, not wakeable ones. Do not automate free web accounts or rotate accounts to beat usage limits; that violates provider terms and risks bans.
 
 ## Connecting AI clients to `/mcp`
 
