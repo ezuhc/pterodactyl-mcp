@@ -40,16 +40,17 @@ test("provider context is budgeted newest-first with per-message caps", () => {
   assert.ok(kept.reduce((sum, row) => sum + row.body.length, 0) <= 370);
 });
 
-test("chat panel is sticky only in the three-column desktop layout", async () => {
+test("dashboard is the clean AI-chat layout", async () => {
   const html = await readFile(new URL("../public/command-center.html", import.meta.url), "utf8");
-  assert.match(html, /@media\(min-width:1281px\)\{\.chatpanel\{position:sticky/);
-  assert.doesNotMatch(html, /@media\(min-width:861px\)\{\.chatpanel\{position:sticky/);
-  // AI picker opens upward so the panel's overflow cannot clip it
-  assert.match(html, /\.ai-picker-menu\{[^}]*bottom:calc\(100% \+ 7px\)/);
-  // scroll-to-latest is anchored to the messages area
-  assert.match(html, /class="messageswrap"/);
-  // report bodies load on demand instead of shipping in every snapshot
-  assert.match(html, /\/reports\/\$\{r\.id\}/);
+  // AI chat + worker jobs are the main feed; settings are collapsed
+  assert.match(html, /id="feed"/);
+  assert.match(html, /snapshot\.jobs/);
+  assert.match(html, /Wake an AI/);
+  assert.match(html, /<details class="settings">/);
+  // dropped panels stay dropped
+  assert.doesNotMatch(html, /id="(taskList|reportList|fileList|activityList)"/);
+  // rendered content is escaped via textContent, never innerHTML
+  assert.doesNotMatch(html, /\.innerHTML\s*=/);
 });
 
 async function withCoordinator(fn) {
