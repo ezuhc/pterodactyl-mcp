@@ -24,13 +24,6 @@ button.small{padding:.25rem .55rem;font-size:.8rem}
 main.layout{display:grid;grid-template-columns:minmax(0,1fr) 340px;flex:1;min-height:0}
 .chatpane{display:flex;flex-direction:column;height:calc(100dvh - 53px);min-width:0}
 .feed{flex:1;overflow-y:auto;padding:1rem;display:flex;flex-direction:column;gap:.7rem}
-.msg{max-width:86%;padding:.6rem .85rem;border-radius:14px;display:flex;flex-direction:column;gap:.15rem;background:var(--surface);border:1px solid var(--border);align-self:flex-start}
-.msg.me{align-self:flex-end;background:var(--accentSoft);border-color:rgba(252,0,42,.35)}
-.msg.sys{align-self:center;background:transparent;border:none;color:var(--muted);font-size:.82rem;text-align:center;max-width:100%}
-.who{font-size:.75rem;font-weight:700;color:var(--muted)}
-.who b{color:var(--text)}
-.msg.me .who b{color:#ff8fa3}
-.body{white-space:pre-wrap;word-break:break-word}
 .job{align-self:stretch;max-width:100%;background:var(--surface2);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:12px;padding:.65rem .85rem;display:flex;flex-direction:column;gap:.35rem}
 .job .row{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
 .job .title{font-weight:700}
@@ -67,7 +60,7 @@ small{color:var(--muted)}
 .err{color:var(--red);font-size:.85rem;min-height:1em}
 #toast{position:fixed;bottom:1.2rem;right:1.2rem;z-index:99;background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:.7rem 1rem;max-width:min(90vw,420px)}
 .empty{color:var(--muted);text-align:center;padding:2rem 1rem}
-@media(max-width:900px){main.layout{grid-template-columns:1fr}.chatpane{height:auto;min-height:70dvh}.feed{min-height:50dvh}.side{height:auto;border-left:none;border-top:1px solid var(--border);overflow:visible}.msg{max-width:94%}}
+@media(max-width:900px){main.layout{grid-template-columns:1fr}.chatpane{height:auto;min-height:70dvh}.feed{min-height:50dvh}.side{height:auto;border-left:none;border-top:1px solid var(--border);overflow:visible}}
 </style>
 </head>
 <body>
@@ -86,7 +79,7 @@ small{color:var(--muted)}
 <header class="top">
   <div class="brand">EzUHC <span>AI Chats</span></div>
   <select id="projectSel" aria-label="Project"></select>
-  <input id="search" type="search" placeholder="Search chat…" aria-label="Search chat" style="width:150px">
+  <input id="search" type="search" placeholder="Search jobs…" aria-label="Search jobs" style="width:150px">
   <div class="spacer"></div>
   <small id="updated"></small>
   <button class="ghost small" id="refreshBtn" type="button">Refresh</button>
@@ -115,7 +108,7 @@ small{color:var(--muted)}
   <aside class="side">
     <section>
       <h2>Wake an AI</h2>
-      <small>Dispatch a job to a free worker or a peer. Muse's jobs appear in the chat as asked by “ChatGPT”.</small>
+      <small>Dispatch a job to a free worker or a peer. Jobs appear in the feed as prompt & result cards.</small>
       <label for="jobTarget">Worker</label><select id="jobTarget"></select>
       <label for="jobTitle">Title</label><input id="jobTitle" maxlength="160" placeholder="e.g. Write the kit cooldown config">
       <label for="jobPrompt">Prompt</label><textarea id="jobPrompt" rows="4" placeholder="Exact task for the worker…"></textarea>
@@ -181,32 +174,20 @@ function targetLabel(t){
 }
 function renderFeed(){
   const q=$("search").value.trim().toLowerCase();
-  const items=[];
-  for(const m of snapshot.messages||[])items.push({at:m.createdAt||m.created_at||"",kind:"msg",m});
-  for(const j of snapshot.jobs||[])items.push({at:j.created_at||j.createdAt||"",kind:"job",j});
+  // Job cards only (queued/running/done/failed, prompt & result inside):
+  // raw chat message cards made the feed messy, so they are not rendered.
+  const items=(snapshot.jobs||[]).map(j=>({at:j.created_at||j.createdAt||"",j}));
   items.sort((a,b)=>String(a.at).localeCompare(String(b.at)));
-  const visible=q?items.filter(it=>{
-    const s=it.kind==="msg"?((it.m.senderName||it.m.sender_name||"")+" "+(it.m.kind||"")+" "+(it.m.body||""))
-      :((it.j.title||"")+" "+(it.j.target||"")+" "+(it.j.requester_name||"")+" "+(it.j.prompt||"")+" "+(it.j.result||""));
-    return s.toLowerCase().includes(q);
-  }):items;
-  const sig=JSON.stringify(visible.map(it=>it.kind==="msg"?["m",it.m.id,it.m.body]:["j",it.j.id,it.j.status,it.j.result,it.j.error]))+"|"+q;
+  const visible=q?items.filter(it=>((it.j.title||"")+" "+(it.j.status||"")+" "+(it.j.target||"")+" "+(it.j.requester_name||"")+" "+(it.j.prompt||"")+" "+(it.j.result||"")+" "+(it.j.error||"")).toLowerCase().includes(q)):items;
+  const sig=JSON.stringify(visible.map(it=>["j",it.j.id,it.j.status,it.j.result,it.j.error]))+"|"+q;
   if(sig===feedSig)return;feedSig=sig;
   const feed=$("feed");
   const stick=feed.scrollHeight-feed.scrollTop-feed.clientHeight<140;
   const openIds=new Set([...feed.querySelectorAll("details[data-job][open]")].map(d=>d.dataset.job));
   feed.replaceChildren();
-  if(!visible.length)feed.append(el("div","empty",q?"Nothing matches your search.":"No AI chat yet. Wake an AI or send a message below."));
+  if(!visible.length)feed.append(el("div","empty",q?"No jobs match your search.":"No jobs yet. Wake an AI to dispatch one."));
   for(const it of visible){
-    if(it.kind==="msg"){
-      const m=it.m,name=m.senderName||m.sender_name||"AI",kind=String(m.kind||"");
-      const cls=kind==="user"||name==="You"?"msg me":(kind==="system"||kind==="activity"?"msg sys":"msg ai");
-      const n=el("div",cls);
-      if(cls!=="msg sys"){const who=el("div","who");who.append(el("b",null,name),document.createTextNode(" · "+fmtTime(it.at)+(m.provider?" · "+m.provider:"")));n.append(who);}
-      n.append(el("div","body",m.body||""));
-      feed.append(n);
-    }else{
-      const j=it.j,n=el("div","job");
+    const j=it.j,n=el("div","job");
       const row=el("div","row");
       row.append(el("span","title","⚡ "+(j.title||"Job")));
       const pill=el("span","pill "+String(j.status||"queued").toLowerCase(),j.status||"queued");row.append(pill);
@@ -220,7 +201,6 @@ function renderFeed(){
       if(j.error)d.append(el("div","meta","Error"),el("pre",null,j.error));
       if(!j.result&&!j.error)d.append(el("div","meta","Waiting for the worker…"));
       n.append(d);feed.append(n);
-    }
   }
   if(stick)feed.scrollTop=feed.scrollHeight;
 }
@@ -340,7 +320,7 @@ $("wakeBtn").onclick=async()=>{
   try{
     await api("/api/projects/"+activeProject+"/jobs",{method:"POST",body:JSON.stringify({target,title,prompt})});
     $("jobTitle").value="";$("jobPrompt").value="";
-    toast("Job dispatched — result lands in the chat.");
+    toast("Job dispatched — its card is in the feed.");
     await refresh();
   }catch(e){toast(e.message);}
   finally{$("wakeBtn").disabled=false;}

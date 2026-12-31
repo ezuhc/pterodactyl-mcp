@@ -51,6 +51,10 @@ test("dashboard is the clean AI-chat layout", async () => {
   assert.doesNotMatch(html, /id="(taskList|reportList|fileList|activityList)"/);
   // rendered content is escaped via textContent, never innerHTML
   assert.doesNotMatch(html, /\.innerHTML\s*=/);
+  // feed is job cards only: no raw message cards rendered
+  assert.doesNotMatch(html, /snapshot\.messages/);
+  assert.doesNotMatch(html, /"msg( |")/);
+  assert.match(html, /Prompt & result/);
 });
 
 async function withCoordinator(fn) {
