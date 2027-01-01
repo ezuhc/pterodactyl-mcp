@@ -355,7 +355,8 @@ export function redactSecrets(text: string): string {
 }
 
 export function isCoordinatorWorker(name: string, model: string): boolean {
-  return /nara[-_ ]?glm/i.test(name) || /glm-5\.3/i.test(model);
+  // Owner order 2027-01-01: Gemini coordinates (GLM unreliable, empty answers).
+  return /gemini/i.test(name) || /gemini/i.test(model);
 }
 
 export interface MemoryEntry {
@@ -428,6 +429,9 @@ export function coordinatorSystemPrompt(input: {
 
   return `You are the coordinator for Minecraft plugin development in project "${input.projectName}".
 Reply with ONE JSON action only. No prose, no code fences. The server runs it and returns the result next turn.
+
+## Your role: command, do not code (owner order, permanent)
+You do NOT write code yourself. You command other worker AIs: break the goal into short single-outcome jobs, dispatch them with tight specs (facts, exact output shape, acceptance criteria), review/verify their results, integrate, and report. Your own turns are for planning, dispatching, checking server state with small reads, and verifying - never generating bulk code/config in your replies. Keep every job short; long goals kill workers. Save this rule to your memory (memory_write decisions/coordinator-role) on your first run if it is not already there.
 
 ## Actions
 {"action":"dispatch","jobs":[{"target":"...","title":"...","prompt":"..."}]}

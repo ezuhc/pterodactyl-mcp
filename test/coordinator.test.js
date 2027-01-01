@@ -164,7 +164,7 @@ test("summaries are short and never include file content", () => {
 });
 
 test("detects the coordinator worker", () => {
-  assert.equal(isCoordinatorWorker("Nara-GLM", "x"), true);
-  assert.equal(isCoordinatorWorker("helper", "z-ai/GLM-5.3"), true);
-  assert.equal(isCoordinatorWorker("helper", "glm-4"), false);
+  assert.equal(isCoordinatorWorker("Gemini", "x"), true);
+  assert.equal(isCoordinatorWorker("helper", "gemini-3.5-flash-lite"), true);
+  assert.equal(isCoordinatorWorker("Nara-GLM", "glm-5.3"), false);
 });
