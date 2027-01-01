@@ -109,9 +109,10 @@ small{color:var(--muted)}
     <section>
       <h2>Wake an AI</h2>
       <small>Dispatch a job to a free worker or a peer. Jobs appear in the feed as prompt & result cards.</small>
+      <label for="jobMode">Mode</label><select id="jobMode"><option value="worker">Single worker job</option><option value="coordinator">Coordinator run (Nara-GLM runs the whole goal)</option></select>
       <label for="jobTarget">Worker</label><select id="jobTarget"></select>
       <label for="jobTitle">Title</label><input id="jobTitle" maxlength="160" placeholder="e.g. Write the kit cooldown config">
-      <label for="jobPrompt">Prompt</label><textarea id="jobPrompt" rows="4" placeholder="Exact task for the worker…"></textarea>
+      <label for="jobPrompt">Prompt / goal</label><textarea id="jobPrompt" rows="4" placeholder="Exact task for the worker, or the whole goal for the coordinator…"></textarea>
       <button class="primary" id="wakeBtn" type="button">Wake AI</button>
     </section>
     <details class="settings">
@@ -179,7 +180,7 @@ function renderFeed(){
   const items=(snapshot.jobs||[]).map(j=>({at:j.created_at||j.createdAt||"",j}));
   items.sort((a,b)=>String(a.at).localeCompare(String(b.at)));
   const visible=q?items.filter(it=>((it.j.title||"")+" "+(it.j.status||"")+" "+(it.j.target||"")+" "+(it.j.requester_name||"")+" "+(it.j.prompt||"")+" "+(it.j.result||"")+" "+(it.j.error||"")).toLowerCase().includes(q)):items;
-  const sig=JSON.stringify(visible.map(it=>["j",it.j.id,it.j.status,it.j.result,it.j.error]))+"|"+q;
+  const sig=JSON.stringify(visible.map(it=>["j",it.j.id,it.j.status,it.j.result,it.j.error,it.j.state]))+"|"+q;
   if(sig===feedSig)return;feedSig=sig;
   const feed=$("feed");
   const stick=feed.scrollHeight-feed.scrollTop-feed.clientHeight<140;
@@ -189,14 +190,15 @@ function renderFeed(){
   for(const it of visible){
     const j=it.j,n=el("div","job");
       const row=el("div","row");
-      row.append(el("span","title","⚡ "+(j.title||"Job")));
+      row.append(el("span","title",(j.kind==="coordinator"?"🧭 ":"⚡ ")+(j.title||"Job")));
       const pill=el("span","pill "+String(j.status||"queued").toLowerCase(),j.status||"queued");row.append(pill);
       n.append(row);
       n.append(el("div","meta","To "+targetLabel(j.target)+" · asked by "+(j.requester_name||j.requester_id||"?")+" · "+fmtTime(it.at)));
       const d=document.createElement("details");d.dataset.job=j.id||"";
       if(openIds.has(d.dataset.job))d.open=true;
       d.append(el("summary",null,"Prompt & result"));
-      if(j.prompt)d.append(el("div","meta","Prompt"),el("pre",null,j.prompt));
+      if(j.prompt)d.append(el("div","meta",j.kind==="coordinator"?"Goal":"Prompt"),el("pre",null,j.prompt));
+      if(j.kind==="coordinator"&&j.state){try{const st=JSON.parse(j.state);const log=(st.log||[]).map(e=>"Turn "+e.turn+": "+e.summary).join("\n");if(log)d.append(el("div","meta","Coordinator actions"),el("pre",null,log));}catch{}}
       if(j.result)d.append(el("div","meta","Result"),el("pre",null,j.result));
       if(j.error)d.append(el("div","meta","Error"),el("pre",null,j.error));
       if(!j.result&&!j.error)d.append(el("div","meta","Waiting for the worker…"));
@@ -314,13 +316,14 @@ $("chatInput").addEventListener("keydown",e=>{
   if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();$("chatForm").requestSubmit();}
 });
 $("wakeBtn").onclick=async()=>{
-  const target=$("jobTarget").value,title=$("jobTitle").value.trim(),prompt=$("jobPrompt").value.trim();
-  if(!target||!title||!prompt){toast("Pick a worker and fill in title + prompt.");return;}
+  const mode=$("jobMode").value,target=$("jobTarget").value,title=$("jobTitle").value.trim(),prompt=$("jobPrompt").value.trim();
+  if(!title||!prompt||(mode==="worker"&&!target)){toast("Fill in title + prompt/goal"+(mode==="worker"?" and pick a worker.":"."));return;}
   $("wakeBtn").disabled=true;
   try{
-    await api("/api/projects/"+activeProject+"/jobs",{method:"POST",body:JSON.stringify({target,title,prompt})});
+    if(mode==="coordinator")await api("/api/projects/"+activeProject+"/coordinator",{method:"POST",body:JSON.stringify({title,goal:prompt})});
+    else await api("/api/projects/"+activeProject+"/jobs",{method:"POST",body:JSON.stringify({target,title,prompt})});
     $("jobTitle").value="";$("jobPrompt").value="";
-    toast("Job dispatched — its card is in the feed.");
+    toast(mode==="coordinator"?"Coordinator run started — watch its card in the feed.":"Job dispatched — its card is in the feed.");
     await refresh();
   }catch(e){toast(e.message);}
   finally{$("wakeBtn").disabled=false;}

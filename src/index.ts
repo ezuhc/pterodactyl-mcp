@@ -13,7 +13,7 @@ import { runWithAgent } from "./lib/agent-context.js";
 import { withAgentAuthorization } from "./lib/agent-authorization.js";
 import { registerTools } from "./tools/index.js";
 import { registerAgentTools } from "./tools/agents.js";
-import { authenticateCommandCenterToken, commandCenterHealth, commandCenterRouter, contentDisposition, initializeCommandCenter, isCommandCenterConfigured, recordToolActivity, registerCommandCenterTools } from "./command-center.js";
+import { authenticateCommandCenterToken, commandCenterHealth, commandCenterRouter, contentDisposition, initializeCommandCenter, isCommandCenterConfigured, recordToolActivity, registerCommandCenterTools, setPanelRegistry } from "./command-center.js";
 
 // A rejected promise that nobody awaited (for example a database blip inside a request handler)
 // must never take the whole server, and with it the Pterodactyl tools, down.
@@ -40,6 +40,7 @@ try {
 }
 
 console.error(`Configured ${registry.panelCount} Pterodactyl hosting panel(s): ${registry.panelIds.join(", ")}`);
+setPanelRegistry(registry); // coordinator server access uses the client API only
 for (const panel of registry.listSafe()) {
   console.error(`Panel "${panel.id}": admin=${panel.admin_api_enabled}, client=${panel.client_api_enabled}, websocket=${panel.websocket_enabled}`);
 }

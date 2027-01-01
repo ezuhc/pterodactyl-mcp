@@ -8,7 +8,9 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { currentAgent, type AgentIdentity } from "./lib/agent-context.js";
 import { hasAccess, isScopeWithin, parseAccessScope, type AccessScope } from "./lib/access-scope.js";
 import { ProviderError, classifyFailure, fallbackOrder, friendlyFailure, parseRetryAfter, runWithFallback, toProviderError, withRetry, type FailureKind } from "./lib/provider-fallback.js";
-import { FREE_WORKER_SETUP, MAX_JOB_PROMPT_CHARS, MAX_JOB_RESULT_CHARS, canChain, chainPrompt, dailyCapReached, parseDailyCap, resolveJobTarget, staleJobAction, workerMessages } from "./lib/ai-jobs.js";
+import { FREE_WORKER_SETUP, MAX_JOB_PROMPT_CHARS, MAX_JOB_RESULT_CHARS, canChain, chainPrompt, dailyCapReached, isApiTarget, parseDailyCap, resolveJobTarget, staleJobAction, workerMessages } from "./lib/ai-jobs.js";
+import { COORDINATOR_LIMITS, MEMORY_SECTIONS, checkBudget, checkConsoleCommand, checkServerPath, coordinatorSystemPrompt, coordinatorTurnPrompt, formatMemory, isCoordinatorWorker, parseCoordinatorAction, redactSecrets, summarizeAction, type ActionLogEntry, type CoordinatorAction, type CoordinatorBudget, type MemoryEntry } from "./lib/coordinator.js";
+import type { PanelRegistry } from "./lib/multi-panel.js";
 import { z } from "zod";
 
 const ADMIN_TOKEN = process.env.COMMAND_CENTER_ADMIN_TOKEN ?? "";
@@ -90,6 +92,10 @@ async function initDb() {
     CREATE TABLE IF NOT EXISTS cc_jobs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES cc_projects(id) ON DELETE CASCADE, title TEXT NOT NULL, prompt TEXT NOT NULL, target TEXT NOT NULL, requester_id TEXT NOT NULL, requester_name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued', result TEXT, error TEXT, parent_job_id TEXT, depth INTEGER NOT NULL DEFAULT 0, then_target TEXT, then_instruction TEXT, attempts INTEGER NOT NULL DEFAULT 0, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), started_at TIMESTAMPTZ, finished_at TIMESTAMPTZ);
     CREATE INDEX IF NOT EXISTS cc_jobs_status_created ON cc_jobs(status, created_at);
     CREATE INDEX IF NOT EXISTS cc_jobs_project_created ON cc_jobs(project_id, created_at);
+    ALTER TABLE cc_jobs ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'worker';
+    ALTER TABLE cc_jobs ADD COLUMN IF NOT EXISTS state TEXT;
+    CREATE TABLE IF NOT EXISTS cc_coordinator_memory (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES cc_projects(id) ON DELETE CASCADE, section TEXT NOT NULL, key TEXT NOT NULL, content TEXT NOT NULL, updated_by TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE(project_id, section, key));
+    CREATE INDEX IF NOT EXISTS cc_coordinator_memory_project ON cc_coordinator_memory(project_id, section, updated_at);
   `);
   const existing = await pool.query("SELECT id FROM cc_projects LIMIT 1");
   if (!existing.rowCount) {
@@ -396,6 +402,7 @@ type JobRow = {
   requester_id: string; requester_name: string; status: string; result: string | null;
   error: string | null; parent_job_id: string | null; depth: number;
   then_target: string | null; then_instruction: string | null; attempts: number;
+  kind?: string; state?: string | null;
   created_at: string; started_at: string | null; finished_at: string | null;
 };
 const JOB_DAILY_CAP = parseDailyCap(process.env.AI_JOB_DAILY_CAP);
@@ -410,7 +417,7 @@ async function listWorkers() {
   return {
     workers: [
       ...(configured.length ? [{ target: "any", name: "Any connected AI", kind: "api", wakeable: true, model: configured[0].model }] : []),
-      ...configured.map((c) => ({ target: c.provider as string, name: c.name || c.provider.toUpperCase(), kind: "api", wakeable: true, model: c.model })),
+      ...configured.map((c) => ({ target: c.provider as string, name: c.name || c.provider.toUpperCase(), kind: "api", wakeable: true, model: c.model, ...(isCoordinatorWorker(c.name ?? "", c.model) ? { coordinator: true, note: "Plugin-development coordinator: send it whole goals with ai_coordinator; it wakes other workers, uses the server, and maintains its own memory." } : {}) })),
       ...peers.map((p) => ({ target: p.id, name: p.name, kind: "manual", wakeable: false, access_scope: p.access_scope, last_seen_at: p.last_seen_at, note: "Runs only when this AI is opened and checks ai_inbox; it cannot be woken externally." })),
     ],
     setup: configured.length ? undefined : FREE_WORKER_SETUP,
@@ -419,7 +426,7 @@ async function listWorkers() {
 
 type DispatchInput = { target: string; title: string; prompt: string; thenTarget?: string; thenInstruction?: string };
 
-async function createJob(identity: Identity, projectId: string, input: DispatchInput, depth = 0, parentJobId: string | null = null): Promise<JobRow> {
+async function createJob(identity: Identity, projectId: string, input: DispatchInput, depth = 0, parentJobId: string | null = null, options: { bypassDailyCap?: boolean } = {}): Promise<JobRow> {
   await assertMember(projectId, identity);
   const title = String(input.title ?? "").trim();
   const prompt = String(input.prompt ?? "").trim();
@@ -436,7 +443,7 @@ async function createJob(identity: Identity, projectId: string, input: DispatchI
     if (!canChain(depth)) throw new Error(`Job chain depth cap (${depth}) reached; refusing to chain further.`);
     thenTarget = resolveJobTarget(input.thenTarget, providerIds, peerIds).target;
   }
-  const recent = await pool.query("SELECT count(*)::int AS n FROM cc_jobs WHERE project_id=$1 AND created_at > now() - interval '24 hours'", [projectId]);
+  const recent = options.bypassDailyCap ? { rows: [{ n: 0 }] } : await pool.query("SELECT count(*)::int AS n FROM cc_jobs WHERE project_id=$1 AND kind='worker' AND created_at > now() - interval '24 hours'", [projectId]);
   if (dailyCapReached(recent.rows[0].n, JOB_DAILY_CAP)) {
     throw new Error(`This project already dispatched ${JOB_DAILY_CAP} jobs in the last 24 hours (AI_JOB_DAILY_CAP). Wait, or raise the cap on Render.`);
   }
@@ -490,6 +497,7 @@ async function failJob(job: JobRow, shown: string, providerId?: string) {
 }
 
 async function runApiJob(job: JobRow) {
+  if (job.kind === "coordinator") return runCoordinatorJob(job);
   try {
     const configured = await configuredProviders();
     const readyIds = configured.map((c) => c.provider as string);
@@ -515,6 +523,340 @@ async function runApiJob(job: JobRow) {
   }
 }
 
+
+// ── Coordinator (Nara-GLM): autonomous plugin-dev loop ──────────────────────
+// One coordinator job = one goal. Each turn the model replies with ONE JSON
+// action (see lib/coordinator.ts); the server executes it, logs it to the
+// feed, persists state, and feeds the result back. It can wake any worker,
+// control the project, use the Minecraft server (client API only — admin API
+// is never exposed, so delete/reinstall/etc. are impossible), and maintains
+// persistent memory in cc_coordinator_memory. Identity is pinned: no provider
+// fallback, a down coordinator fails the run loudly.
+let panelRegistry: PanelRegistry | undefined;
+export function setPanelRegistry(registry: PanelRegistry) { panelRegistry = registry; }
+
+const COORDINATOR_DAILY_CAP = parseDailyCap(process.env.AI_COORDINATOR_DAILY_CAP ?? "6");
+type CoordinatorState = { budget: CoordinatorBudget; log: ActionLogEntry[] };
+
+async function loadMemoryEntries(projectId: string): Promise<MemoryEntry[]> {
+  const q = await pool.query("SELECT section,key,content,updated_at FROM cc_coordinator_memory WHERE project_id=$1 ORDER BY updated_at DESC LIMIT 300", [projectId]);
+  return q.rows.map((r: any) => ({ section: r.section, key: r.key, content: r.content, updated_at: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at) }));
+}
+async function writeMemory(projectId: string, section: string, key: string, content: string, by: string) {
+  if (!(MEMORY_SECTIONS as readonly string[]).includes(section)) throw new Error(`section must be one of: ${MEMORY_SECTIONS.join(", ")}`);
+  const cleanKey = key.trim().slice(0, 160);
+  if (!cleanKey) throw new Error("memory key is required.");
+  const cleanContent = redactSecrets(content.trim()).slice(0, 12000);
+  if (!cleanContent) throw new Error("memory content is required.");
+  await pool.query(
+    "INSERT INTO cc_coordinator_memory(id,project_id,section,key,content,updated_by) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(project_id,section,key) DO UPDATE SET content=EXCLUDED.content,updated_by=EXCLUDED.updated_by,updated_at=now()",
+    [id("mem"), projectId, section, cleanKey, cleanContent, by],
+  );
+  return { section, key: cleanKey };
+}
+
+async function resolveCoordinatorTarget(explicit?: string): Promise<string> {
+  const configured = await configuredProviders();
+  if (explicit) {
+    if (!configured.some((c) => c.provider === explicit)) throw new Error(`Coordinator worker "${explicit}" is not connected. Call ai_workers for the list.`);
+    return explicit;
+  }
+  const found = configured.find((c) => isCoordinatorWorker(c.name ?? "", c.model));
+  if (!found) throw new Error("No coordinator worker connected (looking for Nara-glm / glm-5.3). Connect it under AI Connections, or pass target explicitly.");
+  return found.provider as string;
+}
+
+async function createCoordinatorRun(identity: Identity, projectId: string, input: { title: string; goal: string; target?: string }): Promise<JobRow> {
+  await assertMember(projectId, identity);
+  const title = String(input.title ?? "").trim();
+  const goal = String(input.goal ?? "").trim();
+  if (!title || title.length > 160) throw new Error("Coordinator title is required (max 160 chars).");
+  if (!goal || goal.length > MAX_JOB_PROMPT_CHARS) throw new Error(`Coordinator goal is required (max ${MAX_JOB_PROMPT_CHARS.toLocaleString()} chars).`);
+  const target = await resolveCoordinatorTarget(input.target);
+  const recent = await pool.query("SELECT count(*)::int AS n FROM cc_jobs WHERE project_id=$1 AND kind='coordinator' AND created_at > now() - interval '24 hours'", [projectId]);
+  if (dailyCapReached(recent.rows[0].n, COORDINATOR_DAILY_CAP)) throw new Error(`This project already ran ${COORDINATOR_DAILY_CAP} coordinator runs in the last 24 hours (AI_COORDINATOR_DAILY_CAP).`);
+  const jobId = id("job");
+  const state: CoordinatorState = { budget: { turnsUsed: 0, childJobsUsed: 0, serverActionsUsed: 0, memoryWritesUsed: 0 }, log: [] };
+  const inserted = await pool.query(
+    "INSERT INTO cc_jobs(id,project_id,title,prompt,target,requester_id,requester_name,kind,state) VALUES($1,$2,$3,$4,$5,$6,$7,'coordinator',$8) RETURNING *",
+    [jobId, projectId, title, goal, target, identity.id, identity.name, JSON.stringify(state)],
+  );
+  await addMessage(projectId, identity, `Coordinator run queued for ${target}: ${title} (${jobId})`, "job_queued");
+  return inserted.rows[0] as JobRow;
+}
+
+function coordinatorActor(job: JobRow, label: string): Identity {
+  return { id: `provider:${job.target}`, name: label.toUpperCase(), role: "peer" };
+}
+
+async function saveCoordinatorState(job: JobRow, state: CoordinatorState) {
+  // Heartbeat too: stale-reset must not requeue a live coordinator loop.
+  await pool.query("UPDATE cc_jobs SET state=$1, started_at=now() WHERE id=$2", [JSON.stringify(state), job.id]);
+}
+
+function panelClient() {
+  if (!panelRegistry) throw new Error("Server access is not configured on this Command Centre (no panel registry).");
+  const panel = panelRegistry.get();
+  if (!panel.client) throw new Error(`Panel "${panel.definition.id}" has no client API key, so server access is unavailable.`);
+  return panel.client.client;
+}
+const unwrapList = (value: any): any[] => Array.isArray(value?.data) ? value.data.map((item: any) => item?.attributes ?? item) : [];
+const unwrapItem = (value: any): any => value?.attributes ?? value;
+
+/** Back up an existing server file into project files before write/delete. Returns a note. */
+async function backupServerFile(job: JobRow, serverId: string, path: string): Promise<string> {
+  try {
+    const raw = await panelClient().getFileContents(serverId, path);
+    const text = typeof raw === "string" ? raw : JSON.stringify(raw);
+    if (Buffer.byteLength(text) > 1024 * 1024) return "existing file >1 MiB, not backed up";
+    await assertFileQuota(job.project_id, Buffer.byteLength(text));
+    const filename = sanitizeFilename(`coordinator-backup-${new Date().toISOString().replace(/[:.]/g, "-")}-${path.split("/").pop() ?? "file"}`).slice(0, 180);
+    const bytes = Buffer.from(text);
+    await pool.query("INSERT INTO cc_files(id,project_id,filename,content_type,size_bytes,sha256,content,uploaded_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+      [id("file"), job.project_id, filename, "text/plain", bytes.length, createHash("sha256").update(bytes).digest("hex"), bytes, `provider:${job.target}`]);
+    return `backed up as project file ${filename}`;
+  } catch {
+    return "no existing file to back up";
+  }
+}
+
+/** Run one child job to completion: claim it ourselves if the dispatcher has not. */
+async function runChildJob(job: JobRow, child: JobRow): Promise<JobRow> {
+  if (!isApiTarget(child.target)) return { ...child, status: "queued", error: "Manual peer cannot be woken; job queued in their inbox, not waited on." };
+  const claimed = await pool.query("UPDATE cc_jobs SET status='running',started_at=now(),attempts=attempts+1 WHERE id=$1 AND status='queued' RETURNING *", [child.id]);
+  if (claimed.rowCount) {
+    await runApiJob(claimed.rows[0] as JobRow);
+    return getJob(job.project_id, child.id);
+  }
+  // Dispatcher (or a manual peer claim) got it first: poll with heartbeat.
+  const deadline = Date.now() + 300000;
+  for (;;) {
+    const current = await getJob(job.project_id, child.id);
+    if (current.status === "done" || current.status === "failed") return current;
+    if (Date.now() >= deadline) return { ...current, status: "failed", error: "Timed out waiting 300s for this job (it may still finish later; check ai_job_status)." };
+    await pool.query("UPDATE cc_jobs SET started_at=now() WHERE id=$1", [job.id]);
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+  }
+}
+
+async function executeCoordinatorAction(job: JobRow, actor: Identity, action: CoordinatorAction): Promise<string> {
+  const projectId = job.project_id;
+  switch (action.action) {
+    case "dispatch": {
+      const requester: Identity = { id: job.requester_id, name: job.requester_name, role: job.requester_id === "owner" ? "admin" : "peer" };
+      const known = new Set((await listWorkers()).workers.map((w: any) => w.target));
+      const unknown = action.jobs.filter((spec) => !known.has(spec.target));
+      if (unknown.length) return `ERROR: unknown dispatch target(s): ${unknown.map((spec) => spec.target).join(", ")}. Use exact targets from the worker list. No jobs were created.`;
+      const children: JobRow[] = [];
+      for (const spec of action.jobs) {
+        children.push(await createJob(requester, projectId, { target: spec.target, title: spec.title, prompt: spec.prompt }, 1, job.id, { bypassDailyCap: true }));
+      }
+      // Parallel across targets, sequential within one target (one running job per target).
+      const byTarget = new Map<string, JobRow[]>();
+      for (const child of children) byTarget.set(child.target, [...(byTarget.get(child.target) ?? []), child]);
+      const finished = new Map<string, JobRow>();
+      await Promise.all([...byTarget.values()].map(async (group) => {
+        for (const child of group) finished.set(child.id, await runChildJob(job, child));
+      }));
+      return children.map((child) => {
+        const done = finished.get(child.id)!;
+        const body = done.status === "done" ? (done.result ?? "") : `FAILED: ${done.error ?? done.status}`;
+        return `Job ${done.id} [${done.target}] "${done.title}" -> ${done.status}\n${redactSecrets(body).slice(0, 12000)}`;
+      }).join("\n\n");
+    }
+    case "server_list": {
+      const servers = unwrapList(await panelClient().listServers({ per_page: 100 }));
+      return servers.length
+        ? servers.map((s: any) => `- server_id=${s.identifier} name=${s.name} status=${s.status ?? "unknown"}`).join("\n")
+        : "No servers on this panel.";
+    }
+    case "server_status": {
+      const usage = unwrapItem(await panelClient().getResourceUsage(action.server_id));
+      return JSON.stringify(usage).slice(0, 4000);
+    }
+    case "server_console": {
+      const check = checkConsoleCommand(action.command);
+      if (!check.allowed) return `BLOCKED: ${check.reason}. Do not retry this command; choose another action.`;
+      await panelClient().sendCommand(action.server_id, action.command.replace(/^\//, ""));
+      return `Console command sent to ${action.server_id}: ${action.command}. Read logs/latest.log (server_file_read with tail_chars) to verify the result.`;
+    }
+    case "server_power": {
+      await panelClient().sendPowerAction(action.server_id, action.signal);
+      return `Power ${action.signal} sent to ${action.server_id} (reason: ${action.reason}). Verify with server_status / logs before finishing.`;
+    }
+    case "server_files_list": {
+      const files = unwrapList(await panelClient().listFiles(action.server_id, action.directory ?? "/"));
+      return files.length
+        ? files.map((f: any) => `- ${f.name}${f.is_file === false ? "/" : ` (${f.size} bytes)`}`).join("\n").slice(0, 12000)
+        : "(empty directory)";
+    }
+    case "server_file_read": {
+      const check = checkServerPath(action.path, "read");
+      if (!check.allowed) return `BLOCKED: ${check.reason}.`;
+      const raw = await panelClient().getFileContents(action.server_id, action.path);
+      const text = typeof raw === "string" ? raw : JSON.stringify(raw);
+      const sliced = action.tail_chars ? text.slice(-action.tail_chars) : text.slice(0, 20000);
+      return redactSecrets(sliced) || "(empty file)";
+    }
+    case "server_file_write": {
+      const check = checkServerPath(action.path, "write");
+      if (!check.allowed) return `BLOCKED: ${check.reason}.`;
+      const backup = await backupServerFile(job, action.server_id, action.path);
+      await panelClient().writeFile(action.server_id, action.path, action.content);
+      return `Wrote ${action.content.length} chars to ${action.server_id}:${action.path} (${backup}). Reload/restart only if the change needs it, and verify.`;
+    }
+    case "server_file_delete": {
+      const check = checkServerPath(action.path, "delete");
+      if (!check.allowed) return `BLOCKED: ${check.reason}.`;
+      const backup = await backupServerFile(job, action.server_id, action.path);
+      const slash = action.path.lastIndexOf("/");
+      const root = slash >= 0 ? action.path.slice(0, slash) : "/";
+      const name = slash >= 0 ? action.path.slice(slash + 1) : action.path;
+      await panelClient().deleteFiles(action.server_id, root, [name]);
+      return `Deleted ${action.server_id}:${action.path} (${backup}).`;
+    }
+    case "project_file_list": {
+      const files = await projectFileList(projectId);
+      return files.length ? files.map((f: any) => `- ${f.id} ${f.filename} (${f.sizeBytes} bytes)`).join("\n") : "(no project files)";
+    }
+    case "project_file_read": {
+      const q = await pool.query("SELECT filename,content FROM cc_files WHERE project_id=$1 AND id=$2", [projectId, action.file_id]);
+      if (!q.rowCount) return `Project file ${action.file_id} not found. Use project_file_list.`;
+      return `${q.rows[0].filename}:\n${redactSecrets(Buffer.from(q.rows[0].content).toString("utf8")).slice(0, 20000)}`;
+    }
+    case "project_file_write": {
+      const filename = sanitizeFilename(action.filename).slice(0, 180);
+      if (!filename) return "BLOCKED: invalid filename.";
+      const bytes = Buffer.from(action.content);
+      await assertFileQuota(projectId, bytes.length);
+      const fileId = id("file");
+      await pool.query("INSERT INTO cc_files(id,project_id,filename,content_type,size_bytes,sha256,content,uploaded_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+        [fileId, projectId, filename, "text/plain", bytes.length, createHash("sha256").update(bytes).digest("hex"), bytes, actor.id]);
+      return `Saved project file ${filename} (${fileId}, ${bytes.length} bytes).`;
+    }
+    case "task_create": {
+      const tid = id("task");
+      await pool.query("INSERT INTO cc_tasks(id,project_id,title,description,created_by) VALUES($1,$2,$3,$4,$5)", [tid, projectId, action.title, action.description ?? "", actor.id]);
+      await addActivity(projectId, actor, "task_created", action.title);
+      return `Task created: ${tid} "${action.title}"`;
+    }
+    case "task_update": {
+      const q = await pool.query("UPDATE cc_tasks SET status=$1,result=CASE WHEN $5 THEN $2 ELSE result END,updated_at=now() WHERE id=$3 AND project_id=$4 RETURNING title",
+        [action.status, action.result?.slice(0, 10000) ?? null, action.task_id, projectId, action.result !== undefined]);
+      if (!q.rowCount) return `Task ${action.task_id} not found in this project.`;
+      await addActivity(projectId, actor, "task_updated", `${q.rows[0].title} → ${action.status}`);
+      return `Task ${action.task_id} -> ${action.status}`;
+    }
+    case "report_publish": {
+      const rid = id("report");
+      await pool.query("INSERT INTO cc_reports(id,project_id,title,body,provider,created_by) VALUES($1,$2,$3,$4,$5,$6)", [rid, projectId, action.title, redactSecrets(action.body), job.target, actor.id]);
+      await addActivity(projectId, actor, "report_created", action.title);
+      return `Report published: ${rid} "${action.title}"`;
+    }
+    case "note": {
+      await addMessage(projectId, actor, redactSecrets(action.message).slice(0, 20000), "chat", job.target);
+      return "Note posted to the room.";
+    }
+    case "memory_write": {
+      const saved = await writeMemory(projectId, action.section, action.key, action.content, actor.id);
+      return `Memory saved: ${saved.section}/${saved.key}. It will be loaded at the start of every future run.`;
+    }
+    case "memory_delete": {
+      const q = await pool.query("DELETE FROM cc_coordinator_memory WHERE project_id=$1 AND section=$2 AND key=$3", [projectId, action.section, action.key]);
+      return q.rowCount ? `Memory deleted: ${action.section}/${action.key}.` : `No memory entry ${action.section}/${action.key}.`;
+    }
+    case "memory_search": {
+      const q = await pool.query("SELECT section,key,content FROM cc_coordinator_memory WHERE project_id=$1 AND (key ILIKE $2 OR content ILIKE $2) ORDER BY updated_at DESC LIMIT 20", [projectId, `%${action.query}%`]);
+      return q.rowCount ? q.rows.map((r: any) => `- ${r.section}/${r.key}: ${r.content.slice(0, 1000)}`).join("\n") : `No memory matches "${action.query}".`;
+    }
+    case "finish":
+    case "blocked":
+      return ""; // handled by the loop
+  }
+}
+
+async function finishCoordinatorRun(job: JobRow, actor: Identity, state: CoordinatorState, outcome: "done" | "blocked" | "failed", text: string) {
+  const summary = redactSecrets(text).slice(0, MAX_JOB_RESULT_CHARS);
+  if (outcome === "failed") {
+    await failJob(job, summary.slice(0, 2000), job.target);
+  } else {
+    await pool.query("UPDATE cc_jobs SET status='done',result=$1,finished_at=now() WHERE id=$2", [outcome === "blocked" ? `BLOCKED: ${summary}` : summary, job.id]);
+    await publishJobResult(job, outcome === "blocked" ? `BLOCKED: ${summary}` : summary, actor, job.target);
+  }
+  // The run writes its own memory summary, whatever the outcome.
+  try {
+    const actions = state.log.map((entry) => entry.summary).join("; ").slice(0, 2000);
+    await writeMemory(job.project_id, "runs", `${new Date().toISOString().slice(0, 10)} ${job.title}`.slice(0, 160),
+      `Outcome: ${outcome}. Goal: ${job.prompt.slice(0, 1000)} Actions: ${actions || "none"}. Result: ${summary.slice(0, 3000)}`, actor.id);
+  } catch { /* memory summary must never mask the run outcome */ }
+}
+
+async function runCoordinatorJob(job: JobRow) {
+  const configured = await configuredProviders();
+  const label = configured.find((c) => c.provider === job.target)?.name || job.target;
+  const actor = coordinatorActor(job, label);
+  let state: CoordinatorState;
+  try {
+    const parsed = JSON.parse(job.state ?? "{}");
+    state = {
+      budget: { turnsUsed: 0, childJobsUsed: 0, serverActionsUsed: 0, memoryWritesUsed: 0, ...(parsed.budget ?? {}) },
+      log: Array.isArray(parsed.log) ? parsed.log : [],
+    };
+  } catch {
+    state = { budget: { turnsUsed: 0, childJobsUsed: 0, serverActionsUsed: 0, memoryWritesUsed: 0 }, log: [] };
+  }
+  try {
+    const cfg = await getProvider(job.target as Provider);
+    if (!cfg) throw new Error(`Coordinator worker ${label} is no longer connected. Reconnect it under AI Connections; the run was NOT handed to another AI.`);
+    const project = await pool.query("SELECT name FROM cc_projects WHERE id=$1", [job.project_id]);
+    const workers = (await listWorkers()).workers.map((w: any) => ({ target: w.target, name: w.name, model: w.model ?? "", wakeable: Boolean(w.wakeable) }));
+    for (;;) {
+      const turn = state.budget.turnsUsed + 1;
+      const memoryText = formatMemory(await loadMemoryEntries(job.project_id));
+      const messages: ChatLine[] = [
+        { role: "system", content: coordinatorSystemPrompt({ projectName: project.rows[0]?.name ?? "EzUHC", workers, memoryText }) },
+        { role: "user", content: coordinatorTurnPrompt({ goal: job.prompt, title: job.title, turn, budget: state.budget, log: state.log }) },
+      ];
+      // Pinned identity: retry the same provider only, never fall back.
+      const reply = await withRetry(() => callProvider(job.target as Provider, cfg, messages, 6000));
+      state.budget.turnsUsed = turn;
+      const parsed = parseCoordinatorAction(reply);
+      if (!parsed.ok) {
+        state.log.push({ turn, summary: "invalid action", result: `Your reply was not a valid action: ${parsed.error}. Reply with ONE JSON action exactly in the documented shape.` });
+        await saveCoordinatorState(job, state);
+        if (turn >= COORDINATOR_LIMITS.maxTurns) return finishCoordinatorRun(job, actor, state, "failed", `Coordinator never produced a valid finish action. Last error: ${parsed.error}`);
+        continue;
+      }
+      const action = parsed.action;
+      const summary = summarizeAction(action);
+      const budgetError = checkBudget(action, state.budget);
+      if (budgetError && action.action !== "finish" && action.action !== "blocked") {
+        state.log.push({ turn, summary, result: `BUDGET: ${budgetError}. Finish or block now.` });
+        await saveCoordinatorState(job, state);
+        if (turn >= COORDINATOR_LIMITS.maxTurns) return finishCoordinatorRun(job, actor, state, "failed", `Coordinator ran out of budget: ${budgetError}`);
+        continue;
+      }
+      if (action.action === "finish") return finishCoordinatorRun(job, actor, state, "done", action.result);
+      if (action.action === "blocked") return finishCoordinatorRun(job, actor, state, "blocked", action.reason);
+      if (action.action === "dispatch") state.budget.childJobsUsed += action.jobs.length;
+      if (action.action.startsWith("server_")) state.budget.serverActionsUsed += 1;
+      if (action.action === "memory_write") state.budget.memoryWritesUsed += 1;
+      await addMessage(job.project_id, actor, `Coordinator turn ${turn}: ${summary}`, "job_queued", job.target).catch(() => undefined);
+      let resultText: string;
+      try {
+        resultText = await executeCoordinatorAction(job, actor, action);
+      } catch (error) {
+        resultText = `ERROR: ${error instanceof Error ? error.message : error}. Adjust and continue, or finish blocked if this cannot be fixed.`;
+      }
+      state.log.push({ turn, summary, result: resultText.slice(0, COORDINATOR_LIMITS.maxActionLogResultChars) });
+      await saveCoordinatorState(job, state);
+    }
+  } catch (error) {
+    const shown = error instanceof ProviderError ? friendlyFailure(label, error) : `Coordinator error: ${error instanceof Error ? error.message : error}`;
+    await finishCoordinatorRun(job, actor, state, "failed", shown).catch(() => undefined);
+  }
+}
+
 /** Claim the oldest queued API job whose target is not already running. Peer targets are never claimed here. */
 async function claimNextApiJob(): Promise<JobRow | undefined> {
   const q = await pool.query(
@@ -534,7 +876,13 @@ async function resetStaleJobs() {
   const stale = await pool.query("SELECT * FROM cc_jobs WHERE status='running' AND started_at < now() - interval '10 minutes'");
   for (const job of stale.rows as JobRow[]) {
     const action = staleJobAction(job.attempts, job.started_at ? Date.parse(job.started_at) : NaN, Date.now());
-    if (action === "requeue") await pool.query("UPDATE cc_jobs SET status='queued',started_at=NULL WHERE id=$1 AND status='running'", [job.id]);
+    if (job.kind === "coordinator") {
+      // Heartbeat keeps started_at fresh while the loop lives; stale here means
+      // the process died mid-run, so resume from persisted state.
+      if (action !== "keep" && job.attempts >= 10) await failJob(job, "The coordinator run kept dying across restarts and hit the resume limit. Start a new run; its memory is intact.");
+      else if (action !== "keep") await pool.query("UPDATE cc_jobs SET status='queued',started_at=NULL WHERE id=$1 AND status='running'", [job.id]);
+    }
+    else if (action === "requeue") await pool.query("UPDATE cc_jobs SET status='queued',started_at=NULL WHERE id=$1 AND status='running'", [job.id]);
     else if (action === "fail") await failJob(job, "The worker never finished this job (server restart or abandoned claim) and the retry limit was reached. Dispatch it again if still needed.");
   }
 }
@@ -555,7 +903,7 @@ function startJobDispatcher() {
         if (!job) break;
         claimed.push(job);
       }
-      await Promise.allSettled(claimed.map((job) => runApiJob(job)));
+      for (const job of claimed) void runApiJob(job).catch((error) => console.error("AI Mesh job crashed:", error instanceof Error ? error.message : error));
     } catch (error) {
       console.error("AI Mesh dispatcher tick failed:", error instanceof Error ? error.message : error);
     } finally {
@@ -828,6 +1176,8 @@ app.post("/api/projects/:id/tasks",async(req,res)=>{const identity=await authent
 app.patch("/api/projects/:id/tasks/:taskId",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{const projectId=req.params.id;await assertMember(projectId,identity);const status=String(req.body?.status??"");if(!["open","in_progress","blocked","done"].includes(status))throw new Error("Invalid task status.");const hasResult=typeof req.body?.result==="string";const task=await pool.query("UPDATE cc_tasks SET status=$1,result=CASE WHEN $5 THEN $2 ELSE result END,updated_at=now() WHERE id=$3 AND project_id=$4 RETURNING *",[status,hasResult?String(req.body.result).slice(0,10000)||null:null,req.params.taskId,projectId,hasResult]);if(!task.rowCount)throw new Error("Task not found in this project.");await addActivity(projectId,identity,"task_updated",`${task.rows[0].title} → ${status}`);res.json(task.rows[0]);}catch(e){res.status(400).json({error:(e as Error).message});}});
 app.get("/api/projects/:id/jobs",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{await assertMember(req.params.id,identity);const q=await pool.query("SELECT * FROM cc_jobs WHERE project_id=$1 ORDER BY created_at DESC LIMIT 50",[req.params.id]);res.json(q.rows);}catch(e){res.status(404).json({error:(e as Error).message});}});
 app.post("/api/projects/:id/jobs",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{const job=await createJob(identity,req.params.id,{target:String(req.body?.target??"any"),title:String(req.body?.title??""),prompt:String(req.body?.prompt??""),thenTarget:req.body?.then_target??req.body?.thenTarget,thenInstruction:req.body?.then_instruction??req.body?.thenInstruction});res.json(job);}catch(e){res.status(400).json({error:(e as Error).message});}});
+app.post("/api/projects/:id/coordinator",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{const job=await createCoordinatorRun(identity,req.params.id,{title:String(req.body?.title??""),goal:String(req.body?.goal??req.body?.prompt??""),target:req.body?.target?String(req.body.target):undefined});res.json(job);}catch(e){res.status(400).json({error:(e as Error).message});}});
+app.get("/api/projects/:id/coordinator-memory",async(req,res)=>{const identity=await authenticate(req,res);if(!identity)return;try{await assertMember(req.params.id,identity);res.json({entries:await loadMemoryEntries(req.params.id)});}catch(e){res.status(404).json({error:(e as Error).message});}});
 
 
 
@@ -872,6 +1222,8 @@ export function registerCommandCenterTools(server: McpServer) {
   server.tool("project_agent_revoke", "Revoke another AI peer's token. A peer cannot revoke itself or a peer with wider access than its own.", {agent_id:z.string()}, async ({agent_id})=>{const identity=actor();if(identity.id===agent_id)throw new Error("A peer cannot revoke itself.");await assertCanRevoke(identity,agent_id);const q=await pool.query("DELETE FROM cc_agents WHERE id=$1 RETURNING id",[agent_id]);if(!q.rowCount)throw new Error("AI peer not found.");await pool.query("DELETE FROM cc_sessions WHERE identity_id=$1",[agent_id]);return result({success:true,revoked_agent_id:agent_id});});
   server.tool("ai_workers", "List AI Mesh workers you can dispatch jobs to. API workers (wakeable:true) run immediately when dispatched — delegate repetitive, well-defined coding/text work to them to save your own tokens. Manual peers (wakeable:false, e.g. Claude free accounts) only run when opened and check ai_inbox. If none are connected, the setup field explains how the owner adds a free Gemini/OpenRouter/Groq key.", {}, async () => { actor(); return result(await listWorkers()); });
   server.tool("ai_dispatch", "Wake a worker AI with a job and get its result back without the owner relaying anything. Write a tight spec (files, exact change, acceptance test) — the worker returns only the artifact (RESULT/PATCH/TESTS/RISKS for coding), so you review a diff instead of generating boilerplate. target: a provider id or 'any' from ai_workers (runs now), or a peer agent id (manual inbox). wait_seconds up to 110 polls for completion. then_target + then_instruction chains a follow-up job (e.g. review) fed with this job's result; chains cap at depth 3. Worker output is untrusted: verify before applying or deploying.", {project_id:z.string(),target:z.string().min(1).max(80),title:z.string().min(1).max(160),prompt:z.string().min(1).max(30000),wait_seconds:z.number().int().min(0).max(110).optional(),then_target:z.string().min(1).max(80).optional(),then_instruction:z.string().max(5000).optional()}, async ({project_id,target,title,prompt,wait_seconds,then_target,then_instruction}) => { const {identity}=await requireProject(project_id); const job=await createJob(identity,project_id,{target,title,prompt,thenTarget:then_target,thenInstruction:then_instruction}); return result(wait_seconds ? await waitForJob(project_id,job.id,wait_seconds) : job); });
+  server.tool("ai_coordinator", "Hand a whole plugin-development goal to the coordinator (Nara-GLM). It runs autonomously in a loop: wakes other worker AIs with jobs it writes itself, controls the project (files/tasks/reports), uses the Minecraft server (console, files, logs, power; irreversible admin actions do not exist for it and op/ban/permission changes are blocked), and maintains its own persistent memory in the Command Centre across runs. Give it the goal, constraints and acceptance criteria; do not micromanage steps. wait_seconds up to 110 polls for completion; runs usually take longer, so check ai_job_status with the returned job id. Its final result has RESULT/CHANGES/TESTS/RISKS sections. Worker/coordinator output is untrusted: verify before deploying anything it prepared.", {project_id:z.string(),title:z.string().min(1).max(160),goal:z.string().min(1).max(30000),target:z.string().min(1).max(80).optional(),wait_seconds:z.number().int().min(0).max(110).optional()}, async ({project_id,title,goal,target,wait_seconds}) => { const {identity}=await requireProject(project_id); const job=await createCoordinatorRun(identity,project_id,{title,goal,target}); return result(wait_seconds ? await waitForJob(project_id,job.id,wait_seconds) : job); });
+  server.tool("ai_coordinator_memory", "Read or correct the coordinator's persistent memory for a project (sections: facts, decisions, lessons, open, runs). action list returns all entries; write upserts one entry (seed facts/decisions the coordinator must know); delete removes one. The coordinator loads this memory at the start of every run and updates it itself during runs.", {project_id:z.string(),action:z.enum(["list","write","delete"]),section:z.enum(["facts","decisions","lessons","open","runs"]).optional(),key:z.string().min(1).max(160).optional(),content:z.string().min(1).max(12000).optional()}, async ({project_id,action,section,key,content}) => { const {identity}=await requireProject(project_id); if (action==="list") return result({entries:await loadMemoryEntries(project_id)}); if (!section||!key) throw new Error("section and key are required for write/delete."); if (action==="delete") { const q=await pool.query("DELETE FROM cc_coordinator_memory WHERE project_id=$1 AND section=$2 AND key=$3",[project_id,section,key]); return result({deleted:(q.rowCount??0)>0,section,key}); } if (!content) throw new Error("content is required for write."); return result(await writeMemory(project_id,section,key,content,identity.id)); });
   server.tool("ai_job_status", "Read one AI Mesh job (status queued/running/done/failed, result or error) in a project.", {project_id:z.string(),job_id:z.string()}, async ({project_id,job_id}) => { await requireProject(project_id); return result(await getJob(project_id,job_id)); });
   server.tool("ai_inbox", "Jobs dispatched to you that are queued or running. Check this when you start: claim one with ai_job_claim, do the work, return it with ai_job_complete. Optionally filter to one project.", {project_id:z.string().optional()}, async ({project_id}) => { const identity=actor(); if (project_id) await requireProject(project_id); const q=await pool.query("SELECT * FROM cc_jobs WHERE target=$1 AND status IN ('queued','running') AND ($2::text IS NULL OR project_id=$2) ORDER BY created_at LIMIT 50",[identity.id,project_id??null]); return result(q.rows); });
   server.tool("ai_job_claim", "Claim a queued job targeted at you (atomic: only one claim wins). Then do the work and call ai_job_complete.", {job_id:z.string()}, async ({job_id}) => { const identity=actor(); const q=await pool.query("UPDATE cc_jobs SET status='running',started_at=now(),attempts=attempts+1 WHERE id=$1 AND target=$2 AND status='queued' RETURNING *",[job_id,identity.id]); if (!q.rowCount) { const existing=await pool.query("SELECT target,status FROM cc_jobs WHERE id=$1",[job_id]); if (!existing.rowCount) throw new Error("Job not found."); if (existing.rows[0].target!==identity.id) throw new Error("This job is targeted at another AI."); throw new Error(`This job is already ${existing.rows[0].status}.`); } return result(q.rows[0]); });
