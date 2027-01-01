@@ -4,12 +4,14 @@
  * the prompts. No I/O here; command-center.ts executes the actions.
  * Written by Claude (browser) from spec 2027-01-01, reviewed by Muse.
  */
+// Owner order 2027-01-01: no turn/budget restrictions - coordinator works
+// until it finishes or blocks. Context-size caps below remain (prompt fit).
 export const COORDINATOR_LIMITS = {
-  maxTurns: 16,
-  maxChildJobs: 24,
-  maxJobsPerDispatch: 6,
-  maxServerActions: 40,
-  maxMemoryWrites: 20,
+  maxTurns: Infinity,
+  maxChildJobs: Infinity,
+  maxJobsPerDispatch: Infinity,
+  maxServerActions: Infinity,
+  maxMemoryWrites: Infinity,
   maxMemoryContextChars: 12000,
   maxActionLogResultChars: 8000,
 } as const;
@@ -454,8 +456,7 @@ Reply with ONE JSON action only. No prose, no code fences. The server runs it an
 ${workers}
 
 ## Budgets per run
-Turns: ${limits.maxTurns}. Child jobs: ${limits.maxChildJobs} (max ${limits.maxJobsPerDispatch} per dispatch). Server actions: ${limits.maxServerActions}. Memory writes: ${limits.maxMemoryWrites}.
-On the final turn only finish or blocked is accepted.
+Unlimited: turns, child jobs, server actions and memory writes have no caps. Work until the goal is done, then finish; finish blocked only when truly stuck.
 
 ## Hard blocks
 - No op, deop, ban or permission changes. No whitelist off/remove, no save-off.
@@ -526,8 +527,7 @@ export function coordinatorTurnPrompt(input: {
   return `Task: ${input.title}
 Goal: ${input.goal}
 
-Turn ${input.turn} of ${limits.maxTurns}
-Remaining: turns ${turnsLeft}, child jobs ${left(limits.maxChildJobs, budget.childJobsUsed)}, server actions ${left(limits.maxServerActions, budget.serverActionsUsed)}, memory writes ${left(limits.maxMemoryWrites, budget.memoryWritesUsed)}
+Turn ${input.turn} (unlimited turns/budgets; used so far: child jobs ${budget.childJobsUsed}, server actions ${budget.serverActionsUsed}, memory writes ${budget.memoryWritesUsed})
 
 ## Action log
 ${log}

@@ -42,20 +42,20 @@ test("rejects bad actions with specific errors", () => {
   assert.match(parseCoordinatorAction('{"action":"rm_rf"}').error, /unknown action/);
   assert.match(parseCoordinatorAction('{"action":"server_status"}').error, /server_id/);
   const big = { action: "dispatch", jobs: Array(7).fill(job) };
-  assert.match(parseCoordinatorAction(JSON.stringify(big)).error, /jobs/);
+  assert.equal(parseCoordinatorAction(JSON.stringify(big)).ok, true); // unlimited dispatch (owner 2027-01-01)
   const multi = { action: "server_console", server_id: "s", command: "say a\nop b" };
   assert.match(parseCoordinatorAction(JSON.stringify(multi)).error, /command/);
 });
 
-test("enforces budgets and the final-turn rule", () => {
+test("budgets are unlimited (owner order 2027-01-01)", () => {
   const dispatch = { action: "dispatch", jobs: [job, job] };
   assert.equal(checkBudget(dispatch, budget()), null);
-  assert.ok(checkBudget(dispatch, budget({ childJobsUsed: 23 })));
-  assert.ok(checkBudget({ action: "server_list" }, budget({ serverActionsUsed: 40 })));
+  assert.equal(checkBudget(dispatch, budget({ childJobsUsed: 100000 })), null);
+  assert.equal(checkBudget({ action: "server_list" }, budget({ serverActionsUsed: 100000 })), null);
   const write = { action: "memory_write", section: "facts", key: "k", content: "c" };
-  assert.ok(checkBudget(write, budget({ memoryWritesUsed: 20 })));
-  const last = budget({ turnsUsed: COORDINATOR_LIMITS.maxTurns });
-  assert.ok(checkBudget({ action: "note", message: "m" }, last));
+  assert.equal(checkBudget(write, budget({ memoryWritesUsed: 100000 })), null);
+  const last = budget({ turnsUsed: 100000 });
+  assert.equal(checkBudget({ action: "note", message: "m" }, last), null);
   assert.equal(checkBudget({ action: "finish", result: "r" }, last), null);
   assert.equal(checkBudget({ action: "blocked", reason: "r" }, last), null);
 });
@@ -141,8 +141,8 @@ test("turn prompt includes goal, budget and trims the log", () => {
   const prompt = coordinatorTurnPrompt({ goal: "GOAL", title: "TITLE", turn: 11, budget: budget({ turnsUsed: 10 }), log });
   assert.match(prompt, /GOAL/);
   assert.match(prompt, /TITLE/);
-  assert.match(prompt, /Turn 11 of 16/);
-  assert.match(prompt, /turns 6/);
+  assert.match(prompt, /Turn 11 \(unlimited/);
+  assert.match(prompt, /unlimited turns/);
   assert.match(prompt, /older entries omitted/);
   assert.match(prompt, /…\[truncated\]/);
   assert.ok(prompt.includes("step-9;"));

@@ -313,9 +313,10 @@ export function normalizeTurns(messages: ChatLine[]): Array<{ role: "user" | "as
   return turns;
 }
 async function callProvider(provider: Provider, config: {apiKey:string,model:string,baseUrl?:string|null}, messages: ChatLine[], maxTokens = 1800): Promise<string> {
+  // Owner order 2027-01-01: no provider timeout - slow workers (GLM reading
+  // huge files) must not be aborted mid-think.
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 90000);
-  const timedOut = () => new ProviderError("AI request timed out after 90 seconds.", "timeout");
+  const timedOut = () => new ProviderError("AI request aborted.", "timeout");
   try {
     let url = "", headers: Record<string,string> = { "Content-Type":"application/json" }, body: unknown;
     if (provider.startsWith("router_")) {
@@ -360,7 +361,7 @@ async function callProvider(provider: Provider, config: {apiKey:string,model:str
     const text = provider === "anthropic" ? (data.content ?? []).filter((x:any)=>x.type==="text").map((x:any)=>x.text).join("\n") : provider === "google" ? (data.candidates?.[0]?.content?.parts ?? []).map((x:any)=>x.text ?? "").join("\n") : openAiText;
     if (typeof text !== "string" || !text.trim()) throw new ProviderError("Provider returned an empty response.", "empty");
     return text.trim().slice(0,30000);
-  } finally { clearTimeout(timeout); }
+  } finally {  }
 }
 /** Keep provider context bounded: newest messages first, per-message and total caps. */
 export function budgetContext<T extends { body: string }>(rowsNewestFirst: T[], perMessage = 4000, total = 60000): Array<T & { body: string }> {
@@ -405,7 +406,7 @@ type JobRow = {
   kind?: string; state?: string | null;
   created_at: string; started_at: string | null; finished_at: string | null;
 };
-const JOB_DAILY_CAP = parseDailyCap(process.env.AI_JOB_DAILY_CAP);
+const JOB_DAILY_CAP = Infinity; // owner order 2027-01-01: no daily job cap
 
 async function peerWorkers() {
   const q = await pool.query("SELECT id,name,access_scope,last_seen_at FROM cc_agents WHERE access_scope IN ('command_center','both') ORDER BY created_at");
@@ -535,7 +536,7 @@ async function runApiJob(job: JobRow) {
 let panelRegistry: PanelRegistry | undefined;
 export function setPanelRegistry(registry: PanelRegistry) { panelRegistry = registry; }
 
-const COORDINATOR_DAILY_CAP = parseDailyCap(process.env.AI_COORDINATOR_DAILY_CAP ?? "6");
+const COORDINATOR_DAILY_CAP = Infinity; // owner order 2027-01-01: no daily coordinator cap
 type CoordinatorState = { budget: CoordinatorBudget; log: ActionLogEntry[] };
 
 async function loadMemoryEntries(projectId: string): Promise<MemoryEntry[]> {
